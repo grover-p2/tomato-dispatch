@@ -24,7 +24,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 |---|---|
 | POST /api/eval/actors | gated by ENABLE_EVAL. riders, restaurants, customers, near, rider_capacity. Return arrays of id and token plus rider capacity. Riders must ping before dispatch. |
 | POST /api/orders | customer, Idempotency-Key, restaurant_id, total, optional delivery_location defaults to customer point. 201 or 200 replay, 409 changed request. |
-| POST /api/payments/webhook | X-Signature t=seconds,v1=hex over timestamp dot raw bytes. id, type payment.succeeded, data.order_id and data.amount. 409 replay. |
+| POST /api/payments/webhook | X-Signature t=seconds,v1=hex over timestamp dot raw bytes. id, type payment.succeeded, data.order_id and data.amount. 200 for an identical signed retry, 409 for conflicting payment data. |
 | POST /api/orders/:id/status | status. Return updated order. |
 | GET /api/orders/:id | customer, owning restaurant, assigned rider or admin. Includes id, total, status, paid, rider_id, location, eta_seconds. |
 | POST /api/riders/:id/location | rider's own lat and lng. Every five seconds. |
@@ -38,12 +38,12 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 ## Persistence and transitions
 
 - actors(id, role, lat, lng, capacity). rider_slots(rider_id, slot) enumerates capacity at provisioning. Composite foreign key from offers prevents booking nonexistent slots.
-- orders(id, customer_id, restaurant_id, rider_id, total, coordinates, status, paid, key, timestamps). Unique customer and key. Immutable order inputs act as the idempotency fingerprint.
+- orders(id, customer_id, restaurant_id, rider_id, total, coordinates, status, paid, key, timestamps). Unique customer and key. The validated request_body JSONB compares retries by JSON value. Older orders fall back to persisted fields.
 - payments(event_id primary key, order_id unique, amount). Unpaid → paid once while PLACED. Payment allows restaurant acceptance. Cancellation never silently refunds. Refunds are outside the mock contract.
-- PLACED → ACCEPTED → READY by restaurant. READY → PICKED_UP → DELIVERED by assigned rider. Admin can perform legal transitions. Customer cancels while PLACED, restaurant through ACCEPTED, admin through READY. Both terminal states are final.
+- PLACED → ACCEPTED → READY by restaurant. READY → PICKED_UP → DELIVERED by assigned rider. Admins can cancel before pickup and cannot advance orders. Customer cancels while PLACED, restaurant through ACCEPTED, admin through READY. Both terminal states are final.
 - offers(id, order_id, rider_id, slot, state, expires_at). PENDING → ACCEPTED → COMPLETED, PENDING → EXPIRED or CANCELLED, ACCEPTED → CANCELLED on admin cancellation. Partial unique indexes enforce one live booking per order and per rider slot. Delivered bookings release the slot.
 - Rider availability is derived. No recent heartbeat means OFFLINE. Online with unused slots means AVAILABLE. Every slot reserved or occupied means FULL. Offline assigned riders keep their load and trigger an ops flag.
-- dispatch_jobs(order_id primary key, due_at, lease_until). READY writes a durable schedule in the same transaction. Worker relay leases due rows, then enqueues BullMQ jobs. Worker reschedules at expiry or shortly after no match. Acceptance or cancellation removes the schedule.
+- dispatch_jobs(order_id primary key, due_at, lease_until). PostgreSQL atomically records order.ready in order_outbox on the READY transition. The worker materializes a schedule for eligible orders and marks the event processed in one statement. Only workers lease due rows and enqueue BullMQ jobs. Worker reschedules at expiry or shortly after no match. Acceptance or cancellation removes the schedule.
 
 ## Failure and concurrency review
 

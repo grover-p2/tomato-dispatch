@@ -44,6 +44,7 @@ npm run build
 npm test
 docker compose run --rm --no-deps migrate
 npm run test:auth
+npm run test:orders
 npm run integration
 npm run simulate
 npm run simulate -- 300
@@ -58,13 +59,38 @@ Use application/json and Authorization: Bearer TOKEN on protected calls. Success
 1. POST /api/eval/actors without auth using `{"riders":2,"restaurants":1,"customers":1,"near":{"lat":28.61,"lng":77.21},"rider_capacity":2}`. Each array contains id and token. Riders also include capacity.
 2. POST /api/riders/:id/location as each rider using `{"lat":28.611,"lng":77.21}` every five seconds. No dispatch eligibility until the first ping. A location TTL of 60 seconds determines availability.
 3. POST /api/orders as the customer with an Idempotency-Key header and `{"restaurant_id":"SHOP_UUID","total":12500,"delivery_location":{"lat":28.63,"lng":77.24}}`. Omit delivery_location to use the customer's coordinates. A matching retry returns 200, a fresh order 201 and a changed request under the same key 409.
-4. POST /api/payments/webhook without JWT using the signed raw body. See [the signing helper](scripts/client.mjs). The timestamp must be within five minutes. Amount must match. Both event and order are unique. Replays return 409.
-5. POST /api/orders/:id/status as the restaurant with `{"status":"ACCEPTED"}` followed by READY. Payment unlocks acceptance. READY and the queue schedule commit together.
+4. POST /api/payments/webhook without JWT using the signed raw body. See [the signing helper](scripts/client.mjs). The timestamp must be within five minutes. Amount must match. Both event and order are unique. A repeated signed event with identical payment data returns 200 and duplicate=true, without another payment or notification. Event ID conflicts or a second payment for an already paid order return 409.
+5. POST /api/orders/:id/status as the restaurant with `{"status":"ACCEPTED"}` followed by READY. Payment unlocks acceptance. READY and its outbox event commit together. The worker creates the dispatch schedule.
 6. GET /api/riders/:id/offers as the rider. POST /api/riders/:id/offers/:offerId/accept with {} or an empty request without Content-Type. The order stays READY with rider_id assigned. GET /api/riders/:id/route returns suggested stops.
 7. The assigned rider posts PICKED_UP, then DELIVERED. GET /api/orders/:id is available to participants and admins. Customers may cancel PLACED orders, restaurants through ACCEPTED and admins through READY. Send CANCELLED to the status endpoint.
 8. POST /api/support/ask as the customer with `{"order_id":"ORDER_UUID","question":"Why is it late?"}` or “Where is my order?”. GET /api/ops/delays as admin for the 500 oldest active records by last update.
 
+### Order ownership and cancellation
+
+Only a CUSTOMER can create an order. Read access is scoped to the owning customer, owning restaurant, assigned rider and admins. Tracking and support are limited to the customer and admins. All order snapshots include id, status and total. A forbidden actor gets 403. An invalid transition or closed cancellation window gets 409. Unknown status values get 400.
+
+| Current state | Who can advance it | Next state | Who can cancel |
+|---|---|---|---|
+| PLACED | Owning restaurant after verified payment | ACCEPTED | Owning customer, owning restaurant or admin |
+| ACCEPTED | Owning restaurant | READY | Owning restaurant or admin |
+| READY | Assigned rider after accepting a live offer | PICKED_UP | Admin, including after assignment |
+| PICKED_UP | Assigned rider | DELIVERED | Nobody |
+| DELIVERED | Nobody | Terminal | Nobody |
+| CANCELLED | Nobody | Terminal | Nobody |
+
+Admins cannot substitute for a restaurant or rider on the normal path. Riders cannot cancel orders. Cancellation closes any reservation, removes the dispatch schedule and frees the slot atomically. An already queued worker rechecks state. A previously accepted payment stays recorded. Refunds require a separate provider workflow.
+
+### Idempotency and transaction boundaries
+
+The Idempotency-Key header is mandatory and scoped to one customer. POST /api/orders stores the validated body as JSONB with a unique (customer_id, idem) constraint. Whitespace and object-key order do not affect equality. Explicitly providing the default delivery_location differs from omitting it. One concurrent writer receives 201. Matching retries read the same order's current state with 200. A different valid body gets 409. Pre-migration rows have no original JSON, so their comparison falls back to stored fields and effective coordinates.
+
+The [READY migration](prisma/migrations/20261221000200_order_outbox/migration.sql) writes an order.ready event from an AFTER UPDATE trigger in the same transaction. Rollback discards both changes. No BullMQ calls, matching or scheduling happen in the HTTP status handler. The [worker relay](src/outbox.ts) claims committed rows with FOR UPDATE SKIP LOCKED and persists the schedule and processed_at in one database statement. Cancelled or assigned orders are skipped. The next stage leases that schedule and publishes to BullMQ with at-least-once delivery. Order locks, deadlines and unique bookings make repeats safe.
+
+The [order integration tests](test/orders.mjs) cover all six states, competing submissions, actor permissions, signed-byte changes, stale timestamps and concurrent event replay. To include admin scenarios locally, set ADMIN_TOKEN in the test process from the admin CLI. CI injects this token privately. The recovery test counts committed outbox records and verifies that no dispatch schedules exist while workers are stopped.
+
 ### Sign a mock webhook
+
+Set WEBHOOK_SECRET in the API environment to the exact evaluator-supplied test value. Use that same value on the sender and keep it out of Git. Sign the literal UTF-8 bytes sent over HTTP. Send application/json. The timestamp uses Unix seconds and the signature covers the timestamp, a dot and the unchanged body. Verification compares fixed-size HMAC-SHA256 digests with timingSafeEqual and rejects timestamps more than 300 seconds away. The payment transaction locks the order, verifies the amount, inserts the unique event and marks the order paid. It never advances the order status.
 
 ```js
 import {createHmac} from 'node:crypto'
