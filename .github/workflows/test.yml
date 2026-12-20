@@ -1,0 +1,14 @@
+name: Backend checks
+on: [push, pull_request]
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test test.js
+      - run: node simulate.js --isolated 300
+      - run: docker build -t tomato .

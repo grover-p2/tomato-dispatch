@@ -1,0 +1,7 @@
+*.db*
+.env*
+outputs/
+work/
+node_modules/
+*.sock
+

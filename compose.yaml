@@ -1,0 +1,12 @@
+services:
+  tomato:
+    build: .
+    env_file: .env.local
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - orders:/data
+volumes:
+  orders:
+

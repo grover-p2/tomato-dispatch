@@ -1,0 +1,13 @@
+{
+  "name": "tomato-dispatch",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.14"},
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file=.env.local server.js",
+    "test": "node --test test.js",
+    "simulate": "node simulate.js"
+  }
+}
