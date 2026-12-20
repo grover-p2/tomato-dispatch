@@ -26,7 +26,7 @@ The first command creates a private .env once with random database, JWT and webh
 
 POST /api/eval/actors requires all five fields shown below. Counts must be integers from 0 through 1000 and capacity from 1 through 10. Each request creates exactly the requested number of new independent identities. Rider starting positions are spread within 250 metres of near. GET /api/me reports the authenticated actor's id, uppercase role, capacity and starting_location. It does not expose other actors. Only live pings make riders dispatchable.
 
-JWTs use HS256 with issuer tomato, audience tomato-api and a 24-hour expiry. Each protected request checks that the actor still exists and that its stored role agrees with the signed role. The role names are CUSTOMER, RESTAURANT, RIDER and ADMIN. Reissue older tokens after the upgrade. The eval endpoint cannot create admins. No identity tokens are stored in source control.
+JWTs use HS256 with issuer tomato, audience tomato-api and a 24-hour expiry. Each protected request checks the signed role against a verified identity. GPS ingestion caches that identity for up to 30 seconds. The role names are CUSTOMER, RESTAURANT, RIDER and ADMIN. Reissue older tokens after the upgrade. The eval endpoint cannot create admins. No identity tokens are stored in source control.
 
 ## Prisma migrations
 
@@ -82,6 +82,30 @@ const body = JSON.stringify({lat:28.611, lon:77.21, timestamp:Date.now()})
 - GET /api/riders/:id/nearby?radius_km=2 returns up to 100 other online riders sorted by distance, with id and distance_km only. Supply a positive decimal radius up to 100 km. A rider without a live origin receives 409. This lookup describes proximity. Dispatch also checks free slots, attempts and the order state.
 
 Rider JWT signature, expiry and ownership are checked on each ping. A verified actor identity is cached for 30 seconds only on this route. Database role changes may take up to that long to affect GPS ingestion. The rate limit and identity lookup share a Redis pipeline. Accepted pings do not write to PostgreSQL.
+
+### Location throughput
+
+[Measured CI run](https://github.com/grover-p2/tomato-dispatch/actions/runs/50677073615) · [Benchmark code](scripts/bench-location.mjs)
+
+Run these commands on a fresh disposable evaluation instance. They create 15,000 riders across the two runs.
+
+```sh
+npm run bench:location -- 5000 4
+npm run bench:location -- 10000 4
+```
+
+The Node client and Compose services shared a GitHub Actions runner. One API received authenticated HTTP requests with up to 96 connections. For each fleet, the first five seconds populated the identity cache. Three more five-second waves measured warm behavior. The burst released one more wave with no pacing. All 75,000 requests returned 200 and applied=true.
+
+| Riders | Target and measured pings/s | Cold HTTP p95 | Warm HTTP p50 | Warm HTTP p95 | Warm HTTP p99 | Warm scheduled-to-ack p99 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5,000 | 1,000 | 4.39 ms | 0.65 ms | 1.56 ms | 3.71 ms | 4.66 ms |
+| 10,000 | 2,000 | 9.65 ms | 0.79 ms | 2.66 ms | 5.11 ms | 6.34 ms |
+
+The unpaced 10,000-request batch drained in 915 ms. That is a short burst, not a sustainable rate. The test excludes public network latency and large populations of active tracking subscribers. The 15-second warm interval does not span the 30-second identity refresh cycle. Capacity for multi-hour mixed traffic remains unmeasured.
+
+At five seconds per rider, required updates/s = online riders / 5. Each accepted fix updates two sorted indexes and two expiring values in one cached Lua script. GEO cleanup removes at most 500 old entries per sweep per worker. Missing TTL keys immediately disqualify stale entries even during a cleanup backlog. SSE listeners are indexed by rider and order. Nearby queries fetch candidate fixes in pipelined groups of 512 and recheck exact distances. Dense searches still scale with candidates in the requested circle, even if only 100 are returned.
+
+For larger deployments monitor Redis command latency, memory, API CPU, database pool waits during identity refresh, and SSE fan-out. Stagger five-second client timers, add API replicas behind a load balancer and test dense simultaneous dispatch and tracking. This implementation assumes one Redis primary. Partitioning by city or geographic cell requires explicit routing and boundary queries.
 
 ### Order ownership and cancellation
 
