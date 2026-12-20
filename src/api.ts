@@ -102,7 +102,8 @@ await app.register(async hooks=>{
 await app.register(async api=>{
   api.addHook('onRequest',protectedRoute)
   api.addHook('preValidation',async req=>{
-    ensure(Object.keys(req.query as object).length===0,400,'Unexpected query parameter')
+    if(!req.routeOptions.schema?.querystring)
+      ensure(Object.keys(req.query as object).length===0,400,'Unexpected query parameter')
     if(req.method==='GET')ensure(req.body===undefined,400,'Unexpected body')
   })
   api.get('/me',{schema:{...secure,summary:'Authenticated identity and starting coordinates',

@@ -22,6 +22,7 @@ test('GPS validation, user ID scope and Redis coordinate bounds',async()=>{
     assert.equal((await request(location(a),a,bad)).code,400,JSON.stringify(bad))
   }
   assert.equal(await position(a),null)
+  assert.equal((await request(nearby(a,1)+'&extra=1',a)).code,400)
   for(const radius of [0,-1,101,'NaN'])assert.equal((await request(nearby(a,radius),a)).code,400)
 })
 

@@ -27,7 +27,8 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 | POST /api/payments/webhook | X-Signature t=seconds,v1=hex over timestamp dot raw bytes. id, type payment.succeeded, data.order_id and data.amount. 200 for an identical signed retry, 409 for conflicting payment data. |
 | POST /api/orders/:id/status | status. Return updated order. |
 | GET /api/orders/:id | customer, owning restaurant, assigned rider or admin. Includes id, total, status, paid, rider_id, location, eta_seconds. |
-| POST /api/riders/:id/location | rider's own lat and lng. Every five seconds. |
+| POST /api/riders/:id/location | rider's own lat and lng or lon, optional observation timestamp. Every five seconds. |
+| GET /api/riders/:id/nearby | positive radius_km up to 100, own live origin, closest 100 other online riders. |
 | GET /api/riders/:id/offers | offers array with offer_id, order_id and deadline |
 | POST /api/riders/:id/offers/:offerId/accept | no body required. Return assigned READY order. |
 | GET /api/riders/:id/route | feasible pickup/drop stops for this rider |

@@ -45,6 +45,7 @@ npm test
 docker compose run --rm --no-deps migrate
 npm run test:auth
 npm run test:orders
+npm run test:location
 npm run integration
 npm run simulate
 npm run simulate -- 300
@@ -64,6 +65,23 @@ Use application/json and Authorization: Bearer TOKEN on protected calls. Success
 6. GET /api/riders/:id/offers as the rider. POST /api/riders/:id/offers/:offerId/accept with {} or an empty request without Content-Type. The order stays READY with rider_id assigned. GET /api/riders/:id/route returns suggested stops.
 7. The assigned rider posts PICKED_UP, then DELIVERED. GET /api/orders/:id is available to participants and admins. Customers may cancel PLACED orders, restaurants through ACCEPTED and admins through READY. Send CANCELLED to the status endpoint.
 8. POST /api/support/ask as the customer with `{"order_id":"ORDER_UUID","question":"Why is it late?"}` or “Where is my order?”. GET /api/ops/delays as admin for the 500 oldest active records by last update.
+
+### Rider location and proximity
+
+Use a rider bearer token matching the UUID in the path. Submit POST /api/riders/:id/location every five seconds. The existing body `{"lat":28.611,"lng":77.21}` still works. Use exactly one of lng or lon. Latitude must be between -85.05 and 85.05 and longitude between -180 and 180. Numeric strings are rejected.
+
+An optional timestamp accepts Unix seconds, Unix milliseconds or RFC 3339 with a timezone. Prefer milliseconds. Example using a current sample in JavaScript:
+
+```js
+const body = JSON.stringify({lat:28.611, lon:77.21, timestamp:Date.now()})
+```
+
+- A fresh update returns HTTP 200 with ok=true, applied=true and last_seen in Redis server milliseconds. Tracked location.at is the receipt time and observed_at is the normalized observation time.
+- Older or equal timestamped observations and samples already 60 seconds old return 200 with applied=false. They cannot change the coordinate, reset presence or publish an event. Clocks more than five seconds ahead return 400.
+- Without a timestamp, arrival order wins. A 120-second Redis ordering key preserves the timestamp high-water mark across the offline cutoff. Only a fresh ping brings the rider back. Redis loss clears presence and ordering state.
+- GET /api/riders/:id/nearby?radius_km=2 returns up to 100 other online riders sorted by distance, with id and distance_km only. Supply a positive decimal radius up to 100 km. A rider without a live origin receives 409. This lookup describes proximity. Dispatch also checks free slots, attempts and the order state.
+
+Rider JWT signature, expiry and ownership are checked on each ping. A verified actor identity is cached for 30 seconds only on this route. Database role changes may take up to that long to affect GPS ingestion. The rate limit and identity lookup share a Redis pipeline. Accepted pings do not write to PostgreSQL.
 
 ### Order ownership and cancellation
 
