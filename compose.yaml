@@ -1,0 +1,55 @@
+x-service: &service
+  build: .
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgres://tomato:${PG_PASSWORD:?set PG_PASSWORD}@postgres:5432/tomato
+    REDIS_URL: redis://redis:6379
+    ENABLE_EVAL: ${ENABLE_EVAL:-false}
+    WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+    RADIUS_KM: ${RADIUS_KM:-5}
+    SURGE_RADIUS_KM: ${SURGE_RADIUS_KM:-5}
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    redis: {condition: service_healthy}
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_DB: tomato
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U tomato -d tomato"]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    restart: unless-stopped
+    volumes: ["cache:/data"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      retries: 20
+  migrate:
+    <<: *service
+    restart: "no"
+    command: node dist/src/migrate.js
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *service
+    ports: ["3000:3000"]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      retries: 20
+  worker:
+    <<: *service
+    command: node dist/src/worker.js
+volumes:
+  db:
+  cache:

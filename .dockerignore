@@ -1,0 +1,9 @@
+*
+!package*.json
+!tsconfig.json
+!src/
+!src/**
+!test/
+!test/**
+!migrations/
+!migrations/**
