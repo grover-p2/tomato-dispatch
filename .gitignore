@@ -1,7 +1,5 @@
-*.db*
-.env*
-outputs/
-work/
 node_modules/
-*.sock
-
+dist/
+.env*
+*.log
+coverage/
