@@ -1,6 +1,7 @@
 import type {FastifyReply} from 'fastify'
 import {getOrder,pool} from './db.js'
-import {fix,redis,topic} from './geo.js'
+import {Redis} from 'ioredis'
+import {fix,redisUrl,localUpdates,topic} from './geo.js'
 import {authorize,distance,plan,shop,travel,type Order,type User} from './domain.js'
 
 export async function route(id:string){
@@ -22,15 +23,19 @@ export async function snapshot(o:Order){
 export type Snapshot=Awaited<ReturnType<typeof snapshot>>
 type Listener={id:string,rider:string|null,refresh:()=>void,close:()=>void}
 const clients=new Set<Listener>()
-const subscriber=redis.duplicate({enableOfflineQueue:true,commandTimeout:undefined})
+const subscriber=new Redis(redisUrl)
+subscriber.on('error',e=>console.error('SSE subscriber',e.message))
+function invalidate(key:string){
+  for(const client of clients)if(key==='o:'+client.id||key==='r:'+client.rider)client.refresh()
+}
 export async function listen(){
   await subscriber.subscribe(topic)
-  subscriber.on('message',(_,key)=>{
-    for(const client of clients)if(key==='o:'+client.id||key==='r:'+client.rider)client.refresh()
-  })
+  localUpdates.on('update',invalidate)
+  subscriber.on('message',(_,key)=>invalidate(key))
 }
 export function shutdown(){
   for(const client of clients)client.close()
+  localUpdates.off('update',invalidate)
   subscriber.disconnect()
 }
 export async function track(reply:FastifyReply,id:string,u:User){

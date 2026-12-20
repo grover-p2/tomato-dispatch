@@ -77,16 +77,22 @@ test('parallel assignment, SSE, tool grounding and capacity release',async()=>{
       if(line.startsWith('data:'))return JSON.parse(line.slice(5))
     }
   }
+  async function timed(action,send){
+    const started=Date.now()
+    await send()
+    const value=await frame()
+    const elapsed=Date.now()-started
+    console.log('SSE',action,elapsed,'ms')
+    assert.ok(elapsed<2500,'Slow '+action+' update')
+    return value
+  }
   try{
     const initial=await frame()
-    await ping(r,{lat:29,lng:77.21})
-    const moved=await frame()
+    const moved=await timed('location',()=>ping(r,{lat:29,lng:77.21}))
     assert.equal(moved.location.lat,29)
     assert.ok(moved.eta_seconds<initial.eta_seconds)
-    await status(o,r,'PICKED_UP')
-    assert.equal((await frame()).status,'PICKED_UP')
-    await status(o,r,'DELIVERED')
-    assert.equal((await frame()).eta_seconds,0)
+    assert.equal((await timed('pickup',()=>status(o,r,'PICKED_UP'))).status,'PICKED_UP')
+    assert.equal((await timed('delivery',()=>status(o,r,'DELIVERED'))).eta_seconds,0)
   }finally{await reader.cancel()}
   const [newOffer]=await waitFor(r)
   assert.ok(!offers.some(x=>x.order_id===newOffer.order_id))

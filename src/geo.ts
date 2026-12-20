@@ -1,9 +1,11 @@
+import {EventEmitter} from 'node:events'
 import {Redis} from 'ioredis'
 import {env} from './db.js'
 import {ensure,type Point} from './domain.js'
 export const redisUrl=env('REDIS_URL')
 export const redis=new Redis(redisUrl,{maxRetriesPerRequest:1,enableOfflineQueue:false,commandTimeout:2000})
 redis.on('error',e=>console.error('Redis connection',e.message))
+export const localUpdates=new EventEmitter()
 export const topic='tomato:updates'
 export type Fix=Point & {at:number}
 const write=`
@@ -16,6 +18,7 @@ redis.call('PUBLISH',ARGV[4],'r:'..ARGV[1])
 return ms`
 export async function ping(id:string,p:Point){
   await redis.eval(write,3,'fleet','seen','fix:'+id,id,p.lat,p.lng,topic)
+  localUpdates.emit('update','r:'+id)
 }
 export async function cleanup(){
   await redis.eval(`
@@ -45,6 +48,8 @@ export async function limit(key:string,max:number){
   ensure(count<=max,429,'Rate limit exceeded')
 }
 export async function notify(id:string,rider?:string|null){
+  localUpdates.emit('update','o:'+id)
+  if(rider)localUpdates.emit('update','r:'+rider)
   // Commit is authoritative. Periodic SSE refresh repairs missed notifications.
   try{
     await redis.publish(topic,'o:'+id)
