@@ -1,5 +1,5 @@
 import {pool,tx,getOrder} from './db.js'
-import {ensure,shop} from './domain.js'
+import {ensure,shop,distance} from './domain.js'
 import {nearby,fix} from './geo.js'
 
 // A lease covers the gap between committing a schedule and publishing to Redis.
@@ -34,7 +34,8 @@ export async function dispatch(id:string,radius:number){
       ORDER BY history.last_try ASC NULLS FIRST,rank.pos,s.slot
       LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,[candidates,id])
     const slot=rows[0]
-    if(slot&&await fix(slot.rider_id)){
+    const current=slot&&await fix(slot.rider_id)
+    if(current&&distance(shop(o),current)<=radius+0.001){
       // Another transaction can commit between the statement snapshot and slot lock.
       const booked=await c.query(`INSERT INTO offers(order_id,rider_id,slot)
         VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot])

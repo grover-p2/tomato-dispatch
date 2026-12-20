@@ -16,7 +16,9 @@ jobs:
       - run: npm ci && npm run build && npm test
       - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
       - run: docker compose run --rm --no-deps migrate
-      - run: npm run integration
+      - run: node --test --test-concurrency=2 test/http.mjs test/silence.mjs
       - run: npm run simulate -- 300
+      - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
+      - run: node test/recovery.mjs
       - if: failure()
         run: docker compose logs --tail 40 api worker migrate
