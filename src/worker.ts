@@ -1,3 +1,4 @@
+import {relayReady} from './outbox.js'
 import {Queue,Worker} from 'bullmq'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {dispatch,lease} from './dispatch.js'
@@ -26,6 +27,7 @@ while(running){
       if(worker.isRunning()&&!worker.isPaused())await redis.set('worker:alive','1','EX',15)
       cleaned=Date.now()
     }
+    await relayReady()
     const jobs=await lease()
     if(jobs.length){
       const radius=surgeRadius(jobs.length,normal,expanded)

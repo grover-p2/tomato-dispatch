@@ -4,7 +4,8 @@ import ui from '@fastify/swagger-ui'
 import {auth,protectedRoute,requireRole,seed,type Seed} from './auth.js'
 import {pool,getOrder} from './db.js'
 import {ensure,authorize,type Point,type State,type Order} from './domain.js'
-import {create,change,payment,verify,type Create,type Event} from './orders.js'
+import {create,change,type Create} from './orders.js'
+import {payment,verify,type Event} from './payments.js'
 import {notify,ping,limit,redis} from './geo.js'
 import {accept} from './dispatch.js'
 import {snapshot,route,track,listen,shutdown} from './tracking.js'
@@ -27,7 +28,7 @@ app.get('/openapi.json',{schema:{hide:true}},()=>app.swagger())
 app.get('/health',async()=>({ok:true}))
 app.get('/ready',async()=>{
   const [db,cache,worker]=await Promise.allSettled([
-    pool.query('SELECT 1 FROM dispatch_jobs LIMIT 1'),redis.ping(),redis.get('worker:alive')])
+    pool.query('SELECT 1 FROM dispatch_jobs,order_outbox LIMIT 0'),redis.ping(),redis.get('worker:alive')])
   const checks={postgres:db.status==='fulfilled',redis:cache.status==='fulfilled'&&cache.value==='PONG',
     worker:worker.status==='fulfilled'&&worker.value==='1'}
   ensure(Object.values(checks).every(Boolean),503,'Dependency unavailable')
@@ -69,11 +70,12 @@ if(process.env.ENABLE_EVAL==='true'){
 }
 // The webhook parser sees literal bytes, before JSON decoding or schema validation.
 await app.register(async hooks=>{
-  hooks.removeContentTypeParser('application/json')
+  hooks.removeAllContentTypeParsers()
   hooks.addContentTypeParser('application/json',{parseAs:'buffer'},(req,raw,done)=>{
     try{
-      verify(Buffer.from(raw),String(req.headers['x-signature']??''))
-      done(null,JSON.parse(raw.toString('utf8')))
+      const bytes=Buffer.from(raw)
+      verify(bytes,String(req.headers['x-signature']??''))
+      done(null,JSON.parse(bytes.toString('utf8')))
     }catch(e){
       if(e instanceof SyntaxError)done(Object.assign(e,{statusCode:400}))
       else done(e as Error)
@@ -82,8 +84,13 @@ await app.register(async hooks=>{
   hooks.post<{Body:Event}>('/api/payments/webhook',{schema:{
     summary:'Payment provider — t=seconds,v1=hex HMAC-SHA256 of timestamp.rawBody',
     headers:{type:'object',properties:{'x-signature':str},required:['x-signature']},
-    response:orderResponse,body:obj({id:str,type:{type:'string',enum:['payment.succeeded']},data:obj({order_id:uuid,amount})})
-  }},async req=>updated(await payment(req.body)))
+    response:{200:{...orderSchema,properties:{...orderSchema.properties,duplicate:{type:'boolean'}}}},
+    body:obj({id:{...str,pattern:'\\S'},type:{type:'string',enum:['payment.succeeded']},data:obj({order_id:uuid,amount})})
+  }},async req=>{
+    const {order,duplicate}=await payment(req.body)
+    if(!duplicate)await notify(order.id,order.rider_id)
+    return {...await snapshot(order),duplicate}
+  })
 })
 await app.register(async api=>{
   api.addHook('onRequest',protectedRoute)
@@ -113,7 +120,7 @@ await app.register(async api=>{
     return snapshot(o)
   })
   api.post<Id & {Body:{status:State}}>('/orders/:id/status',{schema:{...idSchema,
-    response:orderResponse,body:obj({status:{type:'string',enum:['ACCEPTED','READY','PICKED_UP','DELIVERED','CANCELLED']}})}},
+    response:orderResponse,body:obj({status:{type:'string',enum:['PLACED','ACCEPTED','READY','PICKED_UP','DELIVERED','CANCELLED']}})}},
     async req=>updated(await change(req.user,req.params.id,req.body.status)))
   api.get<Id>('/orders/:id/track',{schema:{...idSchema,summary:'Customer SSE • latest order snapshot',
     response:{200:{description:'SSE order data frames',content:{'text/event-stream':{schema:{type:'string'}}}}}}},

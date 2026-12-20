@@ -26,6 +26,10 @@ jobs:
         run: |
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           DISABLED_URL=http://127.0.0.1:3001 npm run test:auth
+      - name: Verify state matrix, ownership, concurrent retries and signed payments
+        run: |
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          npm run test:orders
       - run: node --test --test-concurrency=2 test/http.mjs test/silence.mjs
       - run: npm run simulate -- 300
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql

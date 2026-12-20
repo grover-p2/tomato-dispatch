@@ -2,6 +2,19 @@
 DO $$
 BEGIN
  IF EXISTS (
+   SELECT 1 FROM orders o LEFT JOIN order_outbox e ON e.order_id=o.id
+   WHERE o.status IN ('READY','PICKED_UP','DELIVERED') AND e.id IS NULL
+ ) THEN RAISE EXCEPTION 'Missing ready event'; END IF;
+ IF EXISTS (
+   SELECT 1 FROM order_outbox e JOIN orders o ON o.id=e.order_id
+   WHERE o.status IN ('PLACED','ACCEPTED') OR
+     (o.status='DELIVERED' AND e.processed_at IS NULL)
+ ) THEN RAISE EXCEPTION 'Inconsistent outbox lifecycle'; END IF;
+ IF EXISTS (
+   SELECT 1 FROM orders o JOIN dispatch_jobs j ON j.order_id=o.id
+   WHERE o.status<>'READY' OR o.rider_id IS NOT NULL
+ ) THEN RAISE EXCEPTION 'Dispatch still scheduled after close or acceptance'; END IF;
+ IF EXISTS (
    SELECT order_id FROM offers WHERE state IN ('ACCEPTED','COMPLETED')
    GROUP BY order_id HAVING count(*)>1
  ) THEN RAISE EXCEPTION 'Multiple winners'; END IF;

@@ -39,6 +39,8 @@ model Order {
   status        String       @default("PLACED")
   paid          Boolean      @default(false)
   idem          String
+  requestBody   Json?        @map("request_body")
+  events        OrderEvent[]
   createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime     @default(now()) @map("updated_at") @db.Timestamptz(6)
   customer      Actor        @relation("Customer", fields: [customerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -84,4 +86,16 @@ model DispatchJob {
 
   @@index([dueAt], map: "due")
   @@map("dispatch_jobs")
+}
+
+model OrderEvent {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId     String    @map("order_id") @db.Uuid
+  eventType   String    @map("event_type")
+  createdAt   DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([orderId, eventType])
+  @@map("order_outbox")
 }

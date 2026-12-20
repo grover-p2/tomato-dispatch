@@ -29,8 +29,11 @@ export function transition(o:Order,u:User,to:State){
     return
   }
   ensure(o.paid&&next[o.status]===to,409,'Illegal transition or unpaid order')
-  if(to==='READY'||to==='ACCEPTED') ensure(admin||o.restaurant_id===u.sub,403,'Restaurant required')
-  else ensure(o.rider_id&&(admin||o.rider_id===u.sub),403,'Assigned rider required')
+  if(to==='READY'||to==='ACCEPTED'){
+    ensure(u.role==='RESTAURANT'&&o.restaurant_id===u.sub,403,'Owning restaurant required')
+  }else{
+    ensure(u.role==='RIDER'&&o.rider_id===u.sub,403,'Assigned rider required')
+  }
 }
 export function distance(a:Point,b:Point){
   const r=Math.PI/180
