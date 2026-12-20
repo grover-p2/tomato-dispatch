@@ -151,30 +151,7 @@ await app.register(async api=>{
     },req=>ping(req.params.id,req.body))
     riders.get<Id & {Querystring:{radius_km:string}}>('/:id/nearby',{
       schema:{...idSchema,summary:'Up to 100 other online riders, nearest first',
-        querystring:obj({radius_km:{type:'string',pattern:'^[0-9]{1,3}([.][0-9]{1,6})?
-    riders.get<Id>('/:id/route',{schema:idSchema},req=>route(req.params.id))
-    riders.get<Id>('/:id/offers',{schema:{...idSchema,response:{200:obj({offers:{type:'array',items:obj({offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}})}})}}},async req=>({
-      offers:(await pool.query(`SELECT id offer_id,order_id,expires_at FROM offers
-        WHERE rider_id=$1 AND state='PENDING' AND expires_at>clock_timestamp() ORDER BY expires_at`,
-        [req.params.id])).rows
-    }))
-    riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/accept',
-      {schema:{...secure,response:orderResponse,params:obj({id:uuid,offerId:uuid})}},
-      async req=>{
-        ensure(req.body===undefined||(typeof req.body==='object'&&req.body!==null&&
-          !Array.isArray(req.body)&&Object.keys(req.body).length===0),400,'Expected an empty request')
-        return updated(await accept(req.params.id,req.params.offerId))
-      })
-  },{prefix:'/riders'})
-},{prefix:'/api'})
-await listen()
-await app.listen({host:'0.0.0.0',port:Number(process.env.PORT??3000)})
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
-  shutdown()
-  await app.close()
-  redis.disconnect()
-  await pool.end()
-})}}),
+        querystring:obj({radius_km:{type:'string',pattern:'^[0-9]{1,3}([.][0-9]{1,6})?$'}}),
         response:{200:obj({riders:{type:'array',items:obj({id:uuid,distance_km:{type:'number'}})}})}}
     },async req=>{
       const radius=Number(req.query.radius_km)
