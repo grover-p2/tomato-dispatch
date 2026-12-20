@@ -1,0 +1,87 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// SQL migrations also own the details view, slot trigger, checks and partial indexes.
+model Actor {
+  id          String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  role        String
+  lat         Float
+  lng         Float
+  capacity    Int         @default(0)
+  slots       RiderSlot[]
+  purchases   Order[]     @relation("Customer")
+  sales       Order[]     @relation("Restaurant")
+  deliveries  Order[]     @relation("Rider")
+
+  @@map("actors")
+}
+
+model RiderSlot {
+  riderId String  @map("rider_id") @db.Uuid
+  slot    Int
+  rider   Actor   @relation(fields: [riderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  offers  Offer[]
+
+  @@id([riderId, slot])
+  @@map("rider_slots")
+}
+
+model Order {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String       @map("customer_id") @db.Uuid
+  restaurantId  String       @map("restaurant_id") @db.Uuid
+  riderId       String?      @map("rider_id") @db.Uuid
+  total         BigInt
+  lat           Float
+  lng           Float
+  status        String       @default("PLACED")
+  paid          Boolean      @default(false)
+  idem          String
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime     @default(now()) @map("updated_at") @db.Timestamptz(6)
+  customer      Actor        @relation("Customer", fields: [customerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  restaurant    Actor        @relation("Restaurant", fields: [restaurantId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rider         Actor?       @relation("Rider", fields: [riderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  payment       Payment?
+  offers        Offer[]
+  job           DispatchJob?
+
+  @@unique([customerId, idem])
+  @@map("orders")
+}
+
+model Payment {
+  eventId    String   @id @map("event_id")
+  orderId    String   @unique @map("order_id") @db.Uuid
+  amount     BigInt
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("payments")
+}
+
+model Offer {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId   String    @map("order_id") @db.Uuid
+  riderId   String    @map("rider_id") @db.Uuid
+  slot      Int
+  state     String    @default("PENDING")
+  expiresAt DateTime  @default(dbgenerated("clock_timestamp() + interval '30 seconds'")) @map("expires_at") @db.Timestamptz(6)
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  booking   RiderSlot @relation(fields: [riderId, slot], references: [riderId, slot], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([orderId, riderId, expiresAt], map: "attempts")
+  @@map("offers")
+}
+
+model DispatchJob {
+  orderId    String   @id @map("order_id") @db.Uuid
+  dueAt      DateTime @default(now()) @map("due_at") @db.Timestamptz(6)
+  leaseUntil DateTime @default(dbgenerated("'-infinity'::timestamptz")) @map("lease_until") @db.Timestamptz(6)
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([dueAt], map: "due")
+  @@map("dispatch_jobs")
+}

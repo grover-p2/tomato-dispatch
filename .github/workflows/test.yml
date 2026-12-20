@@ -1,0 +1,34 @@
+name: Tomato CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/setup.mjs --eval
+      - run: npm ci && npm run build && npm test
+      - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
+      - run: docker compose run --rm --no-deps migrate
+      - name: Verify Prisma migration status
+        run: docker compose run --rm --no-deps migrate npx --no-install prisma migrate status
+      - name: Boot a second API with evaluation disabled
+        run: |
+          docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api
+          curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3001/ready
+      - name: Test JWTs, ownership, disabled mode and exact actor counts
+        run: |
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          DISABLED_URL=http://127.0.0.1:3001 npm run test:auth
+      - run: node --test --test-concurrency=2 test/http.mjs test/silence.mjs
+      - run: npm run simulate -- 300
+      - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
+      - run: node test/recovery.mjs
+      - if: failure()
+        run: docker compose logs --tail 40 api worker migrate
