@@ -16,7 +16,9 @@
     "integration": "node --test test/http.mjs",
     "simulate": "node scripts/simulate.mjs",
     "test:auth": "node --test test/auth.mjs",
-    "test:orders": "node --test test/orders.mjs"
+    "test:orders": "node --test test/orders.mjs",
+    "test:location": "node --test test/location.mjs test/silence.mjs",
+    "bench:location": "node scripts/bench-location.mjs"
   },
   "dependencies": {
     "@fastify/jwt": "^10.0.0",

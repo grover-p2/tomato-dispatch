@@ -2,13 +2,14 @@ import jwt from '@fastify/jwt'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import {env,pool,tx} from './db.js'
 import {ensure,type Point,type User,type Role} from './domain.js'
-import {limit} from './geo.js'
+import {limit,redis} from './geo.js'
 
 type Identity=Point & {id:string,role:Role,capacity:number}
 declare module '@fastify/jwt' {
   interface FastifyJWT {payload:Omit<User,'exp'>,user:User}
 }
 declare module 'fastify' {
+  interface FastifyContextConfig {locationPing?:boolean}
   interface FastifyRequest {identity:Identity|null}
 }
 
@@ -28,10 +29,20 @@ export async function protectedRoute(req:FastifyRequest){
   const {sub,role,exp}=req.user
   ensure(typeof sub==='string'&&idPattern.test(sub)&&Number.isInteger(exp)&&exp>Date.now()/1000,
     401,'Invalid token claims')
-  await limit(sub,1200)
+  const cacheable=req.routeOptions.config.locationPing===true&&role==='RIDER'
+  const key='rider-auth:'+sub
+  // Concurrent commands share a Redis pipeline. JWT verification still runs on each ping.
+  const [,cached]=await Promise.all([limit(sub,1200),cacheable?redis.get(key):null])
+  if(cached){
+    const identity:Identity=JSON.parse(cached)
+    ensure(identity.id===sub&&identity.role===role,401,'Invalid identity')
+    req.identity=identity
+    return
+  }
   const {rows}=await pool.query<Identity>(
     'SELECT id,upper(role) AS role,capacity,lat,lng FROM actors WHERE id=$1',[sub])
   ensure(rows[0]&&rows[0].role===role,401,'Unknown identity or changed role')
+  if(cacheable)await redis.set(key,JSON.stringify(rows[0]),'EX',30)
   req.identity=rows[0]
 }
 export function requireRole(user:User,...roles:Role[]){

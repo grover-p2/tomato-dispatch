@@ -23,10 +23,21 @@ export async function snapshot(o:Order){
 export type Snapshot=Awaited<ReturnType<typeof snapshot>>
 type Listener={id:string,rider:string|null,refresh:()=>void,close:()=>void}
 const clients=new Set<Listener>()
+const channels=new Map<string,Set<Listener>>()
+function join(key:string,client:Listener){
+  const listeners=channels.get(key)??new Set<Listener>()
+  listeners.add(client)
+  channels.set(key,listeners)
+}
+function leave(key:string,client:Listener){
+  const listeners=channels.get(key)
+  listeners?.delete(client)
+  if(!listeners?.size)channels.delete(key)
+}
 const subscriber=new Redis(redisUrl)
 subscriber.on('error',e=>console.error('SSE subscriber',e.message))
 function invalidate(key:string){
-  for(const client of clients)if(key==='o:'+client.id||key==='r:'+client.rider)client.refresh()
+  for(const client of channels.get(key)??[])client.refresh()
 }
 export async function listen(){
   await subscriber.subscribe(topic)
@@ -54,7 +65,12 @@ export async function track(reply:FastifyReply,id:string,u:User){
       do{
         dirty=false
         const o=await getOrder(id)
-        client.rider=o.rider_id
+        if(out.destroyed||out.writableEnded)return
+        if(client.rider!==o.rider_id){
+          if(client.rider)leave('r:'+client.rider,client)
+          client.rider=o.rider_id
+          if(client.rider)join('r:'+client.rider,client)
+        }
         const json=JSON.stringify(await snapshot(o))
         if(out.destroyed||out.writableEnded)return
         if(out.writableLength>65536){out.destroy();return}
@@ -72,8 +88,16 @@ export async function track(reply:FastifyReply,id:string,u:User){
   }
   const client={id,rider:initial.rider_id,refresh,close}
   clients.add(client)
+  join('o:'+id,client)
+  if(client.rider)join('r:'+client.rider,client)
   const timer=setInterval(refresh,5000)
   const expiry=setTimeout(close,Math.max(0,u.exp*1000-Date.now()))
-  out.once('close',()=>{clients.delete(client);clearInterval(timer);clearTimeout(expiry)})
+  out.once('close',()=>{
+    clients.delete(client)
+    leave('o:'+id,client)
+    if(client.rider)leave('r:'+client.rider,client)
+    clearInterval(timer)
+    clearTimeout(expiry)
+  })
   await refresh()
 }

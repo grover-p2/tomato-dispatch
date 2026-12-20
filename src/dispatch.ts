@@ -35,7 +35,7 @@ export async function dispatch(id:string,radius:number){
       LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,[candidates,id])
     const slot=rows[0]
     const current=slot&&await fix(slot.rider_id)
-    if(current&&distance(shop(o),current)<=radius+0.001){
+    if(current&&distance(shop(o),current)<=radius){
       // Another transaction can commit between the statement snapshot and slot lock.
       const booked=await c.query(`INSERT INTO offers(order_id,rider_id,slot)
         VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot])

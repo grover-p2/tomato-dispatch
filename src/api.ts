@@ -6,7 +6,7 @@ import {pool,getOrder} from './db.js'
 import {ensure,authorize,type Point,type State,type Order} from './domain.js'
 import {create,change,type Create} from './orders.js'
 import {payment,verify,type Event} from './payments.js'
-import {notify,ping,limit,redis} from './geo.js'
+import {notify,ping,limit,redis,nearest,fix,type LocationInput} from './geo.js'
 import {accept} from './dispatch.js'
 import {snapshot,route,track,listen,shutdown} from './tracking.js'
 import {ask,ops} from './support.js'
@@ -41,6 +41,13 @@ const uuid={type:'string',format:'uuid'}
 const amount={type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}
 const count={type:'integer',minimum:0,maximum:1000}
 const point=obj({lat:{type:'number',minimum:-85.05,maximum:85.05},lng:{type:'number',minimum:-180,maximum:180}})
+const gps={
+  ...obj({...point.properties,lon:point.properties.lng,
+    timestamp:{description:'Observation time in Unix seconds, Unix milliseconds or RFC 3339',
+      oneOf:[{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER},{type:'string',format:'date-time'}]}},
+    ['lat']),
+  oneOf:[{required:['lng']},{required:['lon']}]
+}
 const params=obj({id:uuid})
 const orderSchema={type:'object',additionalProperties:true,properties:{
   id:uuid,restaurant_id:uuid,customer_id:uuid,rider_id:{...uuid,nullable:true},
@@ -137,9 +144,44 @@ await app.register(async api=>{
       requireRole(req.user,'RIDER')
       ensure(req.user.sub===(req.params as Id['Params']).id,403,'Rider access denied')
     })
-    riders.post<Id & {Body:Point}>('/:id/location',{schema:{...idSchema,body:point}},async req=>{
-      await ping(req.params.id,req.body)
-      return {ok:true}
+    riders.post<Id & {Body:LocationInput}>('/:id/location',{
+      config:{locationPing:true},
+      schema:{...idSchema,summary:'Submit a GPS fix every five seconds',body:gps,
+        response:{200:obj({ok:{type:'boolean'},applied:{type:'boolean'},last_seen:{type:'integer'}},['ok','applied'])}}
+    },req=>ping(req.params.id,req.body))
+    riders.get<Id & {Querystring:{radius_km:string}}>('/:id/nearby',{
+      schema:{...idSchema,summary:'Up to 100 other online riders, nearest first',
+        querystring:obj({radius_km:{type:'string',pattern:'^[0-9]{1,3}([.][0-9]{1,6})?
+    riders.get<Id>('/:id/route',{schema:idSchema},req=>route(req.params.id))
+    riders.get<Id>('/:id/offers',{schema:{...idSchema,response:{200:obj({offers:{type:'array',items:obj({offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}})}})}}},async req=>({
+      offers:(await pool.query(`SELECT id offer_id,order_id,expires_at FROM offers
+        WHERE rider_id=$1 AND state='PENDING' AND expires_at>clock_timestamp() ORDER BY expires_at`,
+        [req.params.id])).rows
+    }))
+    riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/accept',
+      {schema:{...secure,response:orderResponse,params:obj({id:uuid,offerId:uuid})}},
+      async req=>{
+        ensure(req.body===undefined||(typeof req.body==='object'&&req.body!==null&&
+          !Array.isArray(req.body)&&Object.keys(req.body).length===0),400,'Expected an empty request')
+        return updated(await accept(req.params.id,req.params.offerId))
+      })
+  },{prefix:'/riders'})
+},{prefix:'/api'})
+await listen()
+await app.listen({host:'0.0.0.0',port:Number(process.env.PORT??3000)})
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
+  shutdown()
+  await app.close()
+  redis.disconnect()
+  await pool.end()
+})}}),
+        response:{200:obj({riders:{type:'array',items:obj({id:uuid,distance_km:{type:'number'}})}})}}
+    },async req=>{
+      const radius=Number(req.query.radius_km)
+      ensure(radius>0&&radius<=100,400,'radius_km must be greater than zero and at most 100')
+      const origin=await fix(req.params.id)
+      ensure(origin,409,'Send a current location first')
+      return {riders:(await nearest(origin,radius,req.params.id)).slice(0,100)}
     })
     riders.get<Id>('/:id/route',{schema:idSchema},req=>route(req.params.id))
     riders.get<Id>('/:id/offers',{schema:{...idSchema,response:{200:obj({offers:{type:'array',items:obj({offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}})}})}}},async req=>({

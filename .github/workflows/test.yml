@@ -30,9 +30,14 @@ jobs:
         run: |
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           npm run test:orders
-      - run: node --test --test-concurrency=2 test/http.mjs test/silence.mjs
+      - name: Cross-instance GPS ordering, radius, validation and real offline cutoff
+        run: DISABLED_URL=http://127.0.0.1:3001 node --test --test-concurrency=3 test/http.mjs test/location.mjs test/silence.mjs
       - run: npm run simulate -- 300
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
       - run: node test/recovery.mjs
+      - name: Benchmark five-second GPS updates through authenticated HTTP
+        run: |
+          npm run bench:location -- 5000 4
+          npm run bench:location -- 10000 4
       - if: failure()
         run: docker compose logs --tail 40 api worker migrate
