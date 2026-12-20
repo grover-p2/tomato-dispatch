@@ -20,6 +20,22 @@ The first command creates a private .env once with random database, JWT and webh
 - Obtain a private admin JWT using `docker compose exec api node dist/src/admin.js`. Tokens expire after 24 hours.
 - Stop with `docker compose down`. Named volumes keep the database and Redis data. Preserve .env across restarts.
 
+## Authentication and evaluation mode
+
+`node scripts/setup.mjs` defaults to disabled evaluation. Only `--eval` opts in. In an existing checkout, set ENABLE_EVAL in your private .env and recreate the API container. When disabled the endpoint is absent from routing and OpenAPI. Set WEBHOOK_SECRET in the deployment environment to the evaluator-provided value for official tests. The setup command honors a pre-set URL-safe WEBHOOK_SECRET, otherwise it generates a local one. The local client reads .env. Never publish .env, JWTs or any secrets.
+
+POST /api/eval/actors requires all five fields shown below. Counts must be integers from 0 through 1000 and capacity from 1 through 10. Each request creates exactly the requested number of new independent identities. Rider starting positions are spread within 250 metres of near. GET /api/me reports the authenticated actor's id, uppercase role, capacity and starting_location. It does not expose other actors. Only live pings make riders dispatchable.
+
+JWTs use HS256 with issuer tomato, audience tomato-api and a 24-hour expiry. Each protected request checks that the actor still exists and that its stored role agrees with the signed role. The role names are CUSTOMER, RESTAURANT, RIDER and ADMIN. Reissue older tokens after the upgrade. The eval endpoint cannot create admins. No identity tokens are stored in source control.
+
+## Prisma migrations
+
+[Prisma schema](prisma/schema.prisma) · [Migration SQL](prisma/migrations/20261221000100_initial/migration.sql)
+
+The dedicated migrate image uses Prisma Migrate. The runtime uses parameterized PostgreSQL queries for transactions and row locks. The checked-in SQL also defines the partial unique indexes, view, constraints and slot trigger. Run `docker compose run --rm --no-deps migrate npx --no-install prisma migrate status` to check the database after startup.
+
+For the earlier PostgreSQL release, back up the database and compare the applied 001.sql against this initial migration. Only for an identical existing schema, start postgres alone and baseline with `docker compose run --rm --no-deps migrate npx --no-install prisma migrate resolve --applied 20261221000100_initial` before bringing up the full stack. Fresh databases need no baseline.
+
 ## Test each slice
 
 ```sh
@@ -27,6 +43,7 @@ npm ci
 npm run build
 npm test
 docker compose run --rm --no-deps migrate
+npm run test:auth
 npm run integration
 npm run simulate
 npm run simulate -- 300
@@ -81,6 +98,6 @@ SSE sends a full JSON snapshot in each data frame. Use fetch streaming for brows
 
 ## Deployment boundaries
 
-For a managed deployment, run npm run migrate before npm start and npm run worker using the same DATABASE_URL and dedicated REDIS_URL with no eviction. Run API and worker separately from the same image. Size PostgreSQL for 16 connections per process plus migration headroom. Set WEBHOOK_SECRET and a separate random JWT_SECRET of at least 32 characters. Configure PORT, LOG_LEVEL, ENABLE_EVAL, RADIUS_KM and SURGE_RADIUS_KM as needed. Keep PostgreSQL and Redis on a private network. The Redis scripts assume a single primary. Fixed limits are 1,200 requests per authenticated actor per minute and 30 actor batches per source IP per minute.
+For a managed deployment, build the migrate Docker target and run it once before npm start and npm run worker using the same DATABASE_URL and dedicated REDIS_URL with no eviction. Run API and worker separately from the same image. Size PostgreSQL for 16 connections per process plus migration headroom. Set WEBHOOK_SECRET and a separate random JWT_SECRET of at least 32 characters. Configure PORT, LOG_LEVEL, ENABLE_EVAL, RADIUS_KM and SURGE_RADIUS_KM as needed. Keep PostgreSQL and Redis on a private network. The Redis scripts assume a single primary. Fixed limits are 1,200 requests per authenticated actor per minute and 30 actor batches per source IP per minute.
 
 The evaluation secret and actor creation are for isolated test environments only. A production rollout needs a private provider secret, trusted pricing from a menu, real identity provisioning, refund handling, TLS, backup and restore tests, monitoring and a sustained load test. The sample trusts the requested total. This release starts a fresh PostgreSQL schema and does not import previous SQLite data.
