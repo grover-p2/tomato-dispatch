@@ -7,13 +7,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
+      - run: node scripts/setup.mjs
       - run: npm ci && npm run build && npm test
-      - run: node scripts/setup.mjs && docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
+      - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
       - run: docker compose run --rm --no-deps migrate
       - run: npm run integration
       - run: npm run simulate -- 300

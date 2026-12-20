@@ -53,7 +53,7 @@ await app.register(async hooks=>{
   hooks.removeContentTypeParser('application/json')
   hooks.addContentTypeParser('application/json',{parseAs:'buffer'},(req,raw,done)=>{
     try{
-      verify(raw,String(req.headers['x-signature']??''))
+      verify(Buffer.from(raw),String(req.headers['x-signature']??''))
       done(null,JSON.parse(raw.toString('utf8')))
     }catch(e){
       if(e instanceof SyntaxError)done(Object.assign(e,{statusCode:400}))

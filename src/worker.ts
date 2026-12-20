@@ -22,7 +22,6 @@ while(running){
   try{
     if(Date.now()-cleaned>=1000){
       await cleanup()
-      await redis.set('worker:'+process.pid+':'+process.env.HOSTNAME,'1','EX',15)
       await redis.set('worker:alive','1','EX',15)
       cleaned=Date.now()
     }
