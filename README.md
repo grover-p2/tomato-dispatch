@@ -202,7 +202,7 @@ A rider can POST an empty JSON object to `/api/riders/:id/offers/:offerId/reject
 
 ### Dispatch guarantees and recovery
 
-The lock order is order → schedule → existing offer → free slot, skipping unnecessary locks. The relay takes short schedule locks in a separate transaction. A job carries a fresh lease UUID. After locking the order the worker validates the UUID under a schedule lock. Once another publication replaces it or the transaction clears it, duplicate jobs cannot change the booking.
+Every mutation locks its order first. Dispatch and acceptance lock the schedule and existing offer, then serialize route decisions on the rider row. A new reservation locks a physical slot as well. Assigned status changes lock their rider before changing the route. The relay takes short schedule locks in a separate transaction. A job carries a fresh lease UUID. After locking the order the worker validates the UUID under a schedule lock. Once another publication replaces it or the transaction clears it, duplicate jobs cannot change the booking.
 
 - Every PENDING or ACCEPTED booking owns a real numbered slot. The composite foreign key and partial unique index prevent sharing it. Load must be below capacity to reserve and can equal capacity afterward. Delivery and cancellation transition the same row out of the live index. There is no counter to decrement twice.
 - Acceptance updates the booking and order and deletes the schedule atomically. A deferred [consistency check](prisma/migrations/20261221000300_dispatch_guards/migration.sql) verifies their final state. The database compares the deadline at the acceptance write after acquiring locks. A delayed cleanup cannot extend it.
@@ -219,7 +219,7 @@ Run [dispatch tests](test/dispatch.mjs) only on a disposable evaluation stack. T
 
 **Location traffic.** A Lua script updates coordinates, a last-seen index, the TTL key and a notification atomically. Redis GEO narrows the candidate set and returns distance order. Expired keys immediately exclude silent riders, and a periodic sweep removes stale index entries. At 100 riders the average is 20 writes per second. No SQL write is needed per ping.
 
-**Batching and ETA.** The planner enumerates legal sequences for up to two orders and uses a greedy fallback above two. The distance model uses a 1.25 route factor at 20 km/h plus two minutes per pickup. Before READY it adds an estimated 12 or 8 minutes. Missing assigned-rider GPS yields null ETA. At 20 or more jobs in one leased batch the worker uses SURGE_RADIUS_KM instead of RADIUS_KM. The default radius is 5 km.
+**Batching and ETA.** The planner enumerates legal sequences for up to two orders and uses a greedy fallback above two. The distance model uses a 1.25 route factor at 20 km/h plus two minutes per pickup. Before READY it adds an estimated 12 or 8 minutes. Missing assigned-rider GPS yields null ETA. Under local supply pressure the worker can expand the normal 5 km search to 8 km. See the controls below.
 
 ### Customer support
 
@@ -258,6 +258,46 @@ Set OPENAI_API_KEY in the private .env. The default OPENAI_MODEL is gpt-4.1-mini
 A recorded timeout takes priority over a subsequent empty search. Verified offline status takes priority over elapsed pickup or delivery thresholds. The last-ping timestamp expires after 24 hours and contains no coordinates. Missing Redis records alone do not prove an outage or rider inactivity. The service cannot infer traffic, kitchen staffing or a promised delivery deadline from these signals.
 
 [CI tests](test/support.mjs) use a local [provider fixture](test/provider.mjs) with a separate API instance, real PostgreSQL and Redis. They cover access before inference, all five tools, injected arguments, invented text, invalid calls, provider outage and timeout. Run the PowerShell example above with a configured provider and verify mode is llm to check live credentials.
+
+## Rate limits, batching and surge
+
+All three controls default to true. Set them in the private .env and run `docker compose up -d --build --scale worker=2 --wait`. Keep API and worker settings identical across replicas. Recreate every replica when changing policy. Existing commitments remain valid. Evaluation mode enables test actors and does not bypass the quotas.
+
+| Environment variable | Default | Effect when false |
+|---|---|---|
+| ENABLE_RATE_LIMITS | true | No Redis request quotas. JWT and ownership checks still run |
+| ENABLE_SMART_BATCHING | true | Capacity-only admission. The route planner still estimates every accepted delivery |
+| ENABLE_SURGE | true | Searches always stay inside RADIUS_KM |
+
+### Request budgets
+
+A single Redis script increments and expires the counter for the verified JWT subject, HTTP method and Fastify route template. IDs in the path share a budget across both API replicas. Each window lasts 60 seconds from the first request. A 429 uses the normal JSON error body and reports the remaining seconds in Retry-After. A blocked endpoint does not exhaust another endpoint's budget. Health, readiness and documentation remain accessible.
+
+| Route | Requests per minute |
+|---|---:|
+| POST location | 180 per rider, compared with 12 regular five-second pings |
+| GET offers | 1,800 per rider |
+| GET track | 120 connection attempts per customer. Stream events are unmetered |
+| POST support/ask | 60 per customer |
+| Other authenticated routes | 1,200 per user per method and route |
+| POST eval/actors | 600 per source IP |
+| POST payments/webhook | 6,000 per source IP. Raw-body signature checks still apply |
+
+Public limits use the direct peer address. Account for shared proxy addresses when deploying. Fixed windows allow bursts across boundaries. Use the normal actor batch endpoint for evaluation and avoid exposing evaluation mode on production data.
+
+### Route admission
+
+For a rider with a free slot, the worker checks both pending reservations and active deliveries. Pickup points still to be visited must be within BATCH_PICKUP_KM (2) of the proposed pickup. Each delivery point must be within BATCH_DROP_KM (3) of the new destination. The projected route must add at most BATCH_MAX_DETOUR_SECONDS (300) to each existing stop and to each new stop compared with a solo trip for the new order. The calculation uses the same estimated travel time, pickup allowances and stop order as tracking. The rule applies at reservation and acceptance. It cannot predict future traffic.
+
+Under the rider lock, a fresh query sees reservations committed by earlier workers. A savepoint releases discarded candidate locks before trying another rider. PostgreSQL uniqueness and physical slots remain authoritative. If a pickup or rider movement makes the offer unsuitable before acceptance, the API withdraws it, wakes dispatch atomically and returns 409. Once accepted, a customer sees only their own ETA, including intervening stops.
+
+### Regional pressure
+
+The worker groups paid, unassigned READY orders without a pending offer into 0.04° latitude/longitude cells. It counts demand across leases. Supply is the number of unoccupied physical slots on online riders inside RADIUS_KM of the cell's demand-weighted restaurant centroid. Pending and accepted bookings both reduce supply. The count can stop once supply covers demand.
+
+A cell expands only when demand is at least SURGE_MIN_DEMAND (4), strictly exceeds supply, and is at least SURGE_DEMAND_RATIO (1.5) times supply. Zero supply still requires the demand floor. SURGE_RADIUS_KM (8) bounds the expanded search. Each order still searches from its own restaurant, nearest first among available untried candidates, then retries the oldest attempts. There is no price change or rider score boost. Cell boundaries and centroid supply are approximations. Slot eligibility and route checks are revalidated in the transaction.
+
+See [controlled comparisons](QA.md#bonus-comparisons) for the experiment design.
 
 ## Deployment boundaries
 

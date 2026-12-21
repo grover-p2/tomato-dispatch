@@ -51,6 +51,9 @@ async function compatible(c:Client,rider:string,start:Point,order:Order){
 
 async function reserve(c:Client,order:Order,candidates:string[],radius:number){
   const id=order.id
+  if(!candidates.length)return
+  // Keep the parent order and schedule locks, but release rejected candidates.
+  await c.query('SAVEPOINT candidate')
   while(candidates.length){
     const {rows}=await c.query<{rider_id:string,slot:number}>(`
       SELECT s.rider_id,s.slot
@@ -68,6 +71,7 @@ async function reserve(c:Client,order:Order,candidates:string[],radius:number){
     const current=await fix(slot.rider_id)
     if(!current||distance(shop(order),current)>radius||
        !await compatible(c,slot.rider_id,current,order)){
+      await c.query('ROLLBACK TO SAVEPOINT candidate')
       candidates=candidates.filter(r=>r!==slot.rider_id)
       continue
     }

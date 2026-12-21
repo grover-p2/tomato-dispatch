@@ -5,7 +5,7 @@ import {ensure,surgeRadius,type Point} from './domain.js'
 import type {DispatchJob,RegionalLease} from './dispatch.js'
 
 const normal=Number(process.env.RADIUS_KM??5)
-const expanded=Number(process.env.SURGE_RADIUS_KM??Math.max(normal,8))
+const expanded=features.surge?Number(process.env.SURGE_RADIUS_KM??Math.max(normal,8)):normal
 ensure(normal>0&&expanded>=normal&&expanded<=100,500,'Invalid radius')
 
 // 0.04 degree cells group nearby restaurants. Count unsatisfied orders across

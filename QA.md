@@ -62,3 +62,13 @@ The two sizes use separate fleets and geographic areas. Each run deliberately ig
 - **test/invariants.sql** checks historical reservation and release counts, overlapping rider slots and orders, duplicate winners, mismatched assignments, terminal bookings, remaining schedules, outbox consistency and payments. The audit uses a sequence to order captured changes, with per-run database queries restricted to simulator order IDs. Audit instrumentation adds overhead.
 
 The tests exercise an accelerated workload on a single runner. They do not establish production throughput or citywide routing accuracy.
+
+## Bonus comparisons
+
+The workflow runs [test/bonus.mjs](test/bonus.mjs) twice in a disposable stack. It stops ordinary workers before starting a baseline worker and API with all three features disabled. It stops that pair before starting two normal workers with policies enabled. Fixtures use identical distances at different longitudes to avoid cross-run riders, and separate customer identities for rate limits. Each comparison isolates the outcome being tested. Read EXPERIMENT JSON records in the CI log.
+
+- **Quotas.** Submit twelve regular location samples then another 188 within one window. Alternate between API replicas when enabled. Check Retry-After, the same rider's inbox and a different rider's location.
+- **Batching.** Place deliveries on opposite sides of the pickup with the closest rider already assigned and a second rider about one kilometre away. Compare summed estimated route kilometres, including the second rider's pickup leg. Repeat with aligned drops, asserting both customer ETAs match the planned stops. Race incompatible pending orders and move an assigned rider between reservation and acceptance.
+- **Surge.** Fill a nearby rider's last slot and create six more READY orders. Check a rider about 6.7 km away, another beyond 8 km and a separate low-demand region. Count offers after 2.2 seconds.
+
+These fixtures show the effects on synthetic geography. The 200- and 300-order simulations separately exercise the default configuration under load.

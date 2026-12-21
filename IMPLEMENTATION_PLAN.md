@@ -14,7 +14,7 @@ Goal — give evaluators a reproducible API, a separate asynchronous worker and 
 | Payment 10 | raw bytes, five-minute timestamp window, exact integer amount, event and order uniqueness | changed bytes, stale timestamp, concurrent duplicates |
 | Support 10 | strict LLM function calls, scoped read tools and deterministic fallback | late and tracking questions, unrelated customer denied |
 | Engineering 10 | versioned SQL, Compose, CI, simulator, readiness and shutdown | fresh stack, migration rerun, real HTTP test suite |
-| Bonus | two-order route optimization, surge radius and shared rate limits | feasible stops, demand threshold and 429 response |
+| Bonus | per-route Redis budgets, detour checks under rider locks, regional demand versus free slots | compare identical fixtures with each policy enabled and disabled |
 
 ## Contract frozen before coding
 
@@ -49,7 +49,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 ## Failure and concurrency review
 
 1. Always lock order before changing payment, offer or assignment. Concurrent acceptance and cancellation serialize. Compare expiry with the database clock after locking. Only an unassigned paid READY order can gain an assignment.
-2. Search live Redis candidates in distance order. Prefer untried riders, then rotate oldest attempts. Lock a free PostgreSQL slot with SKIP LOCKED. Database indexes backstop competing workers. Expired bookings remain conservative reservations until the worker clears them.
+2. Search live Redis candidates in distance order. Prefer untried riders, then rotate oldest attempts. Lock the rider and a free PostgreSQL slot with SKIP LOCKED. Read pending and accepted routes after acquiring the rider lock. Recheck detours before acceptance. Database indexes backstop competing workers. Expired bookings remain conservative reservations until the worker clears them.
 3. Queue publication can fail after the database commits. A bounded lease makes the job eligible again. Duplicate deliveries recheck state and current deadline. A worker crash rolls back unfinished transactions. Redis loss requires new rider pings, while PostgreSQL retains the queue and assignments.
 4. SSE is a latest-state feed. Subscribe before initial read, serialize refreshes, bound slow readers, refresh periodically after missed notifications, close on JWT expiry or terminal status. Avoid publishing customer data on Redis channels.
 5. 100 riders at five-second intervals average 20 writes/s. At capacity two only 200 simultaneous bookings are possible. Keep the other 100 orders queued until slots return. Use bounded database pools and worker concurrency. Test 300 orders within 120 seconds with simulated pickups and deliveries. Record measured results separately from targets.
