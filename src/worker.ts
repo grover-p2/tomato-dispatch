@@ -45,3 +45,4 @@ await worker.close()
 await queue.close()
 await redis.quit()
 await pool.end()
+

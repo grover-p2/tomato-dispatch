@@ -42,3 +42,4 @@ export async function getOrder(id:string,c?:Client):Promise<Order>{
   const {idem,...row}=rows[0]
   return {...row,total:Number(row.total)}
 }
+

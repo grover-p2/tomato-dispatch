@@ -6,3 +6,4 @@ const run=await fetch(url+'/run',{method:'POST',headers:{'X-Tomato-Local':'1'}})
 const output=await run.text()
 console.log(output)
 assert.match(output,/PLACED.*\nPayment verified.*\nACCEPTED\nREADY.*\nNearest rider.*\nAssigned.*\nPICKED_UP\n.*PICKED_UP.*\nDELIVERED\n$/)
+

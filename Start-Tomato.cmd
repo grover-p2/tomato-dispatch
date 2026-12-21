@@ -18,3 +18,4 @@ exit /b 0
 echo Check Docker Desktop is running with Linux containers and ports 3000 and 3100 are free.
 pause
 exit /b 1
+

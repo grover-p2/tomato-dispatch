@@ -14,3 +14,4 @@ services:
       test: ["CMD","node","-e","fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1))"]
       interval: 3s
       retries: 10
+

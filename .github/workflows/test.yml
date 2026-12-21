@@ -40,7 +40,10 @@ jobs:
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           SECOND_API=http://127.0.0.1:3001 node --test test/dispatch.mjs
       - name: Cross-instance GPS ordering, radius, validation and real offline cutoff
-        run: DISABLED_URL=http://127.0.0.1:3001 node --test --test-concurrency=3 test/http.mjs test/location.mjs test/silence.mjs
+        run: |
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          export SECOND_API=http://127.0.0.1:3001
+          DISABLED_URL=$SECOND_API node --test --test-concurrency=4 test/http.mjs test/location.mjs test/silence.mjs test/tracking.mjs
       - run: npm run simulate -- 300
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
       - run: node test/recovery.mjs
@@ -52,6 +55,18 @@ jobs:
         run: |
           docker compose logs --tail 40 worker migrate postgres
           docker compose logs api | grep -E 'Request failed|Retrying aborted' | tail -40 || true
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

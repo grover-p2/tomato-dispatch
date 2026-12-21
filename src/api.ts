@@ -131,7 +131,7 @@ await app.register(async api=>{
     response:orderResponse,body:obj({status:{type:'string',enum:['PLACED','ACCEPTED','READY','PICKED_UP','DELIVERED','CANCELLED']}})}},
     async req=>updated(await change(req.user,req.params.id,req.body.status)))
   api.get<Id>('/orders/:id/track',{schema:{...idSchema,summary:'Customer SSE • latest order snapshot',
-    response:{200:{description:'SSE order data frames',content:{'text/event-stream':{schema:{type:'string'}}}}}}},
+    response:{200:{description:'Bearer JWT for the owning customer. Default message events contain id, status, total, paid, rider_id, location, location_status, eta_seconds and eta_source. Reconnect for current state. Delivery and cancellation end the stream.',content:{'text/event-stream':{schema:{type:'string'}}}}}}},
     (req,reply)=>track(reply,req.params.id,req.user))
   api.post<{Body:{order_id:string,question:string}}>('/support/ask',{schema:{...secure,
     body:obj({order_id:uuid,question:{...str,maxLength:500}})}},
@@ -183,3 +183,5 @@ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
   redis.disconnect()
   await pool.end()
 })
+
+

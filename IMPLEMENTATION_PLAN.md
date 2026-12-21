@@ -32,7 +32,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 | GET /api/riders/:id/offers | offers array with offer_id, order_id and deadline |
 | POST /api/riders/:id/offers/:offerId/accept | no body required. Return assigned READY order. |
 | GET /api/riders/:id/route | feasible pickup/drop stops for this rider |
-| GET /api/orders/:id/track | customer or admin, SSE data frames containing current snapshot |
+| GET /api/orders/:id/track | owning customer only, SSE data frames containing scoped current state |
 | POST /api/support/ask | order_id and question. Return answer, status, delay_reason and tool trace. |
 | GET /api/ops/delays | admin, bounded active-order classifications |
 
@@ -66,3 +66,4 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 | 6 | scripts, Dockerfile, compose.yaml, CI and README | two workers, simulator, image build and walkthrough |
 
 Release gates — run tests against real backing services, keep the evaluation secret separate from JWT signing, disable actor creation on non-evaluation instances, and verify live readiness before handing out a deployment URL. Production onboarding, catalog pricing, provider refunds, TLS and managed backups remain operator responsibilities.
+
