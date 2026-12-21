@@ -1,3 +1,4 @@
+import {setTimeout as sleep} from 'node:timers/promises'
 import pg from 'pg'
 import {ensure,type Order} from './domain.js'
 
@@ -11,6 +12,18 @@ export const pool=new pg.Pool({connectionString:env('DATABASE_URL'),max:16,
 pool.on('error',e=>console.error('Idle database connection lost',e.message))
 export type Client=pg.PoolClient
 export async function tx<T>(fn:(c:Client)=>Promise<T>){
+  // Retry only a confirmed PostgreSQL abort. Never replay an ambiguous COMMIT.
+  for(let attempt=0;;attempt++){
+    try{return await transaction(fn)}
+    catch(e){
+      const code=(e as {code?:string}).code
+      if(attempt>=3||(code!=='40P01'&&code!=='40001'))throw e
+      console.warn('Retrying aborted transaction',code,attempt+1)
+      await sleep((10+Math.random()*30)*2**attempt)
+    }
+  }
+}
+async function transaction<T>(fn:(c:Client)=>Promise<T>){
   const c=await pool.connect()
   try{
     await c.query('BEGIN')

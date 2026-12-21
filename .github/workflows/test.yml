@@ -49,7 +49,9 @@ jobs:
           npm run bench:location -- 5000 4
           npm run bench:location -- 10000 4
       - if: failure()
-        run: docker compose logs --tail 40 api worker migrate
+        run: |
+          docker compose logs --tail 40 worker migrate postgres
+          docker compose logs api | grep -E 'Request failed|Retrying aborted' | tail -40 || true
 
 
 

@@ -16,7 +16,7 @@ const app=Fastify({logger:{level:process.env.LOG_LEVEL??'info',redact:['req.head
 app.setErrorHandler((err,req,reply)=>{
   const e=err as Error & {statusCode?:number}
   const code=e.statusCode??500
-  if(code>=500)req.log.error({name:e.name,status:code},'Request failed')
+  if(code>=500)req.log.error({name:e.name,status:code,causeCode:(e as {code?:string}).code},'Request failed')
   reply.status(code).send({error:{code,message:code>=500?'Service unavailable':e.message}})
 })
 app.setNotFoundHandler((_,reply)=>reply.code(404).send({error:{code:404,message:'Not found'}}))
