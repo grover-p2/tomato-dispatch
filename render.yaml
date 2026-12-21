@@ -1,0 +1,42 @@
+databases:
+  - name: tomato-eval-postgres
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    ipAllowList: []
+
+services:
+  - type: keyvalue
+    name: tomato-eval-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+  - type: web
+    name: tomato-dispatch
+    runtime: docker
+    plan: free
+    region: singapore
+    repo: https://github.com/grover-p2/tomato-dispatch
+    branch: main
+    dockerfilePath: ./Dockerfile
+    autoDeployTrigger: "off"
+    healthCheckPath: /ready
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tomato-eval-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: tomato-eval-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENABLE_EVAL_ENDPOINTS
+        value: "true"
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: PUBLIC_SMOKE_ON_DEPLOY
+        value: "true"

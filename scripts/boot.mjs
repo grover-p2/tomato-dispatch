@@ -33,4 +33,16 @@ if(!stopping){
   for(const key of ['JWT_SECRET','WEBHOOK_SECRET','OPENAI_API_KEY'])delete worker[key]
   start(['dist/src/worker.js'],worker,true)
   start(['dist/src/api.js'],process.env,true)
+  const {RENDER_EXTERNAL_URL,RENDER_GIT_COMMIT,WEBHOOK_SECRET}=process.env
+  if(process.env.PUBLIC_SMOKE_ON_DEPLOY==='true'&&RENDER_EXTERNAL_URL&&RENDER_GIT_COMMIT){
+    // Keep test failures separate from service lifecycle. Avoid seeding on every wake.
+    const {Redis}=await import('ioredis')
+    const cache=new Redis(process.env.REDIS_URL,{maxRetriesPerRequest:1,commandTimeout:4000})
+    cache.on('error',()=>console.error('Smoke coordination unavailable'))
+    try{
+      const acquired=await cache.set('smoke:'+RENDER_GIT_COMMIT,'1','EX',604800,'NX')
+      if(acquired&&!stopping)start(['scripts/smoke-public.mjs'],{RENDER_EXTERNAL_URL,WEBHOOK_SECRET})
+    }catch{console.error('PUBLIC_SMOKE skipped due to coordination failure')}
+    finally{cache.disconnect()}
+  }
 }

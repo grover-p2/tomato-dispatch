@@ -30,7 +30,7 @@ CMD ["node","dist/src/api.js"]
 # Single web-service target for evaluation. Includes the migration CLI.
 FROM migrate AS evaluation
 COPY --from=build /app/dist/src ./dist/src
-COPY scripts/boot.mjs ./scripts/boot.mjs
+COPY scripts/boot.mjs scripts/smoke-public.mjs ./scripts/
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=45s --retries=3 CMD ["node","-e","fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/ready').then(r=>process.exit(r.ok?0:1))"]
 CMD ["node","scripts/boot.mjs"]

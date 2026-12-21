@@ -11,3 +11,4 @@
 !scripts/
 scripts/*
 !scripts/boot.mjs
+!scripts/smoke-public.mjs
