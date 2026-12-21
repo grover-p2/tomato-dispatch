@@ -8,7 +8,7 @@ if not exist .env (
   docker run --rm -v "%cd%:/project" -w /project node:24-bookworm-slim node scripts/setup.mjs --eval
   if errorlevel 1 goto fail
 )
-set "ENABLE_EVAL=true"
+set "ENABLE_EVAL_ENDPOINTS=true"
 set "PORT=3000"
 docker compose -f compose.yaml -f compose.local.yaml up -d --build --scale worker=2 --wait --wait-timeout 180
 if errorlevel 1 goto fail

@@ -1,11 +1,13 @@
 x-service: &service
   build: {context: ., target: runtime}
   restart: unless-stopped
+  stop_grace_period: 35s
+  init: true
   environment: &runtime
     LOG_LEVEL: ${LOG_LEVEL:-info}
     DATABASE_URL: postgres://tomato:${PG_PASSWORD:?set PG_PASSWORD}@postgres:5432/tomato
     REDIS_URL: redis://redis:6379
-    ENABLE_EVAL: ${ENABLE_EVAL:-false}
+    ENABLE_EVAL_ENDPOINTS: ${ENABLE_EVAL_ENDPOINTS:-${ENABLE_EVAL:-false}}
     WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET}
     JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
     RADIUS_KM: ${RADIUS_KM:-5}
@@ -59,12 +61,17 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
     ports: ["127.0.0.1:${PORT:-3000}:3000"]
     healthcheck:
-      test: ["CMD","node","-e","fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1))"]
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/ready',{signal:AbortSignal.timeout(2500)}).then(r=>process.exit(r.ok?0:1))"]
       interval: 5s
       retries: 20
   worker:
     <<: *service
     command: node dist/src/worker.js
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:9091/ready',{signal:AbortSignal.timeout(2500)}).then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
 volumes:
   db:
   cache:

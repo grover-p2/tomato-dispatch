@@ -1,3 +1,4 @@
+import {evaluation} from './features.js'
 import jwt from '@fastify/jwt'
 import type {FastifyInstance,FastifyRequest} from 'fastify'
 import {env,pool,tx} from './db.js'
@@ -69,7 +70,7 @@ export function startingPoint(near:Point,index:number,count:number):Point{
 }
 const roles={customers:'CUSTOMER',restaurants:'RESTAURANT',riders:'RIDER'} as const
 export async function seed(app:FastifyInstance,b:Seed){
-  ensure(process.env.ENABLE_EVAL==='true',404,'Not found')
+  ensure(evaluation,404,'Not found')
   return tx(async c=>{
     const result:Record<string,Array<{id:string,token:string,capacity?:number}>>={}
     for(const key of ['customers','restaurants','riders'] as const){

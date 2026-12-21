@@ -1,3 +1,4 @@
+import {evaluation} from './features.js'
 import Fastify from 'fastify'
 import swagger from '@fastify/swagger'
 import ui from '@fastify/swagger-ui'
@@ -8,7 +9,7 @@ import {create,change,type Create} from './orders.js'
 import {payment,verify,type Event} from './payments.js'
 import {notify,ping,limit,redis,nearest,fix,type LocationInput} from './geo.js'
 import {accept,inbox,reject} from './dispatch.js'
-import {snapshot,route,track,listen,shutdown} from './tracking.js'
+import {snapshot,route,track,listen,shutdown,trackingReady} from './tracking.js'
 import {ask,ops} from './support.js'
 
 const app=Fastify({logger:{level:process.env.LOG_LEVEL??'info',redact:['req.headers.authorization','req.headers["x-signature"]','res.headers["set-cookie"]']},
@@ -26,10 +27,12 @@ await app.register(swagger,{openapi:{info:{title:'Tomato Dispatch',version:'2.0.
   components:{securitySchemes:{jwt:{type:'http',scheme:'bearer',bearerFormat:'JWT'}}}}})
 await app.register(ui,{routePrefix:'/docs'})
 app.get('/openapi.json',{schema:{hide:true}},()=>app.swagger())
+let draining=false
 app.get('/health',async()=>({ok:true}))
 app.get('/ready',async()=>{
+  ensure(!draining&&trackingReady(),503,'Service unavailable')
   const [db,cache,worker]=await Promise.allSettled([
-    pool.query('SELECT 1 FROM dispatch_jobs,order_outbox LIMIT 0'),redis.ping(),redis.get('worker:alive')])
+    pool.query('SELECT j.lease_id,j.last_empty_at,f.expired_at FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
   const checks={postgres:db.status==='fulfilled',redis:cache.status==='fulfilled'&&cache.value==='PONG',
     worker:worker.status==='fulfilled'&&worker.value==='1'}
   ensure(Object.values(checks).every(Boolean),503,'Dependency unavailable')
@@ -65,7 +68,7 @@ const updated=async(o:Order)=>{await notify(o.id,o.rider_id);return snapshot(o)}
 const identity={id:uuid,token:{type:'string'}}
 const capacity={type:'integer',minimum:1,maximum:10}
 const identities={type:'array',items:obj(identity)}
-if(process.env.ENABLE_EVAL==='true'){
+if(evaluation){
   app.post<{Body:Seed}>('/api/eval/actors',{
     onRequest:async req=>limit('eval:'+req.ip,600),
     schema:{summary:'Issue evaluation identities',body:obj({
@@ -185,11 +188,19 @@ await app.register(async api=>{
 },{prefix:'/api'})
 await listen()
 await app.listen({host:'0.0.0.0',port:Number(process.env.PORT??3000)})
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{
+async function drain(){
+  if(draining)return
+  draining=true
+  const deadline=setTimeout(()=>process.exit(1),25000).unref()
+  const closing=app.close()
   shutdown()
-  await app.close()
+  await closing
   redis.disconnect()
   await pool.end()
+  clearTimeout(deadline)
+}
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{
+  void drain().catch(()=>{app.log.error('Shutdown failed');process.exit(1)})
 })
 
 

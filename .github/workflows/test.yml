@@ -13,7 +13,18 @@ jobs:
           node-version: 24
           cache: npm
       - run: node scripts/setup.mjs --eval
-      - run: npm ci && npm run build && npm test && node --test test/reconnect.mjs
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build && npm test && node --test test/reconnect.mjs
+      - name: Exercise hosted image migration, combined readiness and shutdown
+        run: |
+          stack=(docker compose -f compose.yaml -f compose.evaluation.yaml)
+          "${stack[@]}" up -d --build --wait --wait-timeout 150 evaluation
+          id=$("${stack[@]}" ps -q evaluation)
+          "${stack[@]}" stop evaluation
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0
+          "${stack[@]}" rm -f evaluation
       - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
       - run: docker compose run --rm --no-deps migrate
       - name: Verify Prisma migration status
@@ -35,7 +46,7 @@ jobs:
           docker stop support-api support-provider
       - name: Boot a second API with evaluation disabled
         run: |
-          docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api
+          docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL_ENDPOINTS=false api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3001/ready
       - name: Compare quotas, routes and regional offers on isolated fleets
         run: |
@@ -83,7 +94,7 @@ jobs:
           npm run bench:location -- 10000 4
       - if: failure()
         run: |
-          docker compose logs --tail 40 worker migrate postgres
+          docker compose -f compose.yaml -f compose.evaluation.yaml logs --tail 40 evaluation worker migrate postgres
           docker compose logs api | grep -E 'Request failed|Retrying aborted' | tail -40 || true
 
 

@@ -7,3 +7,7 @@
 !test/**
 !prisma/
 !prisma/**
+
+!scripts/
+scripts/*
+!scripts/boot.mjs

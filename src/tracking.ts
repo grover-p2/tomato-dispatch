@@ -48,6 +48,7 @@ export async function listen(){
   console.log('Tracking subscription',topic,subscriptions)
   localUpdates.on('update',invalidate)
 }
+export const trackingReady=()=>subscriber.status==='ready'
 export function shutdown(){
   for(const client of clients)client.close()
   localUpdates.off('update',invalidate)

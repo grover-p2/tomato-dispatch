@@ -23,3 +23,6 @@ export const features={
   minDemand:integer('SURGE_MIN_DEMAND',4),
   demandRatio:number('SURGE_DEMAND_RATIO',1.5,1,100)
 }
+
+// Explicit deployment setting takes precedence over the legacy local flag.
+export const evaluation=(process.env.ENABLE_EVAL_ENDPOINTS??process.env.ENABLE_EVAL)==='true'

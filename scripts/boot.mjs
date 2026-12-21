@@ -1,0 +1,36 @@
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+
+for(const name of ['DATABASE_URL','REDIS_URL','JWT_SECRET','WEBHOOK_SECRET']){
+  if(!process.env[name])throw Error('Missing '+name)
+}
+const children=new Set()
+let stopping=false
+function stop(code){
+  if(stopping)return
+  stopping=true
+  process.exitCode=code
+  for(const child of children)child.kill('SIGTERM')
+  setTimeout(()=>{for(const child of children)child.kill('SIGKILL')},28000).unref()
+}
+for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>stop(0))
+function start(args,env,service=false){
+  const child=spawn(process.execPath,args,{stdio:'inherit',env})
+  children.add(child)
+  child.once('error',()=>{children.delete(child);stop(1)})
+  child.once('exit',()=>{
+    children.delete(child)
+    if(service&&!stopping)stop(1)
+  })
+  return child
+}
+const {DATABASE_URL,PATH,HOME,NODE_ENV}=process.env
+const migration=start(['node_modules/prisma/build/index.js','migrate','deploy'],{DATABASE_URL,PATH,HOME,NODE_ENV})
+const [code]=await once(migration,'exit')
+if(!stopping){
+  if(code!==0)throw Error('Migration failed. Startup aborted.')
+  const worker={...process.env}
+  for(const key of ['JWT_SECRET','WEBHOOK_SECRET','OPENAI_API_KEY'])delete worker[key]
+  start(['dist/src/worker.js'],worker,true)
+  start(['dist/src/api.js'],process.env,true)
+}

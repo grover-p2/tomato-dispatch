@@ -1,3 +1,4 @@
+import {createServer} from 'node:http'
 import {relayReady} from './outbox.js'
 import {Queue,Worker} from 'bullmq'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -19,15 +20,23 @@ worker.on('error',e=>console.error('Worker',e.message))
 queue.on('error',e=>console.error('Queue',e.message))
 await Promise.all([worker.waitUntilReady(),queue.waitUntilReady()])
 let running=true
-for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>{running=false})
+let lastSuccess=0
+const probe=createServer((req,res)=>{
+  const ok=running&&worker.isRunning()&&!worker.isPaused()&&Date.now()-lastSuccess<15000
+  res.writeHead(req.url==='/ready'?(ok?200:503):404).end()
+})
+probe.listen(9091,'127.0.0.1')
+function stop(){
+  if(!running)return
+  running=false
+  probe.close()
+  setTimeout(()=>process.exit(1),25000).unref()
+  void worker.pause(true).catch(()=>console.error('Worker pause failed'))
+}
+for(const signal of ['SIGINT','SIGTERM']) process.on(signal,stop)
 let cleaned=0
 while(running){
   try{
-    if(Date.now()-cleaned>=1000){
-      await cleanup()
-      if(worker.isRunning()&&!worker.isPaused())await redis.set('worker:alive','1','EX',15)
-      cleaned=Date.now()
-    }
     await relayReady()
     const jobs=await lease()
     if(jobs.length){
@@ -35,6 +44,12 @@ while(running){
       await queue.addBulk(ranked.map(job=>({name:'offer',data:job,
         opts:{jobId:job.lease_id,removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
     }
+    if(running&&Date.now()-cleaned>=1000){
+      await cleanup()
+      if(worker.isRunning()&&!worker.isPaused())await redis.set('worker:alive','1','EX',15)
+      cleaned=Date.now()
+    }
+    lastSuccess=Date.now()
     await sleep(jobs.length===64?10:100)
   }catch(e){console.error('Relay failed',e);await sleep(500)}
 }
