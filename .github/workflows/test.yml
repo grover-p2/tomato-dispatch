@@ -37,6 +37,18 @@ jobs:
         run: |
           docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3001/ready
+      - name: Compare quotas, routes and regional offers on isolated fleets
+        run: |
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          docker compose stop -t 5 worker
+          off=(-e ENABLE_SMART_BATCHING=false -e ENABLE_RATE_LIMITS=false -e ENABLE_SURGE=false)
+          docker compose run --no-deps -d --name baseline-worker "${off[@]}" worker
+          docker compose run --no-deps -d --name baseline-api -p 127.0.0.1:3003:3000 "${off[@]}" api
+          curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3003/ready
+          BASE_URL=http://127.0.0.1:3003 EXPERIMENT=off node --test test/bonus.mjs
+          docker stop baseline-worker baseline-api
+          docker compose start worker
+          SECOND_API=http://127.0.0.1:3001 EXPERIMENT=on node --test test/bonus.mjs
       - name: Verify Redis subscribers and remote tracking
         run: |
           docker compose exec -T redis redis-cli PUBSUB NUMPAT
