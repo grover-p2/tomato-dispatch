@@ -24,6 +24,13 @@ export async function auth(app:FastifyInstance){
   })
 }
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function budget(route:string){
+  if(route.endsWith('/location'))return 180
+  if(route.endsWith('/support/ask'))return 60
+  if(route.endsWith('/track'))return 120
+  if(route.endsWith('/offers'))return 1800
+  return 1200
+}
 export async function protectedRoute(req:FastifyRequest){
   try{await req.jwtVerify()}catch{ensure(false,401,'Invalid or expired bearer token')}
   const {sub,role,exp}=req.user
@@ -32,7 +39,8 @@ export async function protectedRoute(req:FastifyRequest){
   const cacheable=req.routeOptions.config.locationPing===true&&role==='RIDER'
   const key='rider-auth:'+sub
   // Concurrent commands share a Redis pipeline. JWT verification still runs on each ping.
-  const [,cached]=await Promise.all([limit(sub,1200),cacheable?redis.get(key):null])
+  const route=req.routeOptions.url!
+  const [,cached]=await Promise.all([limit(sub+':'+req.method+':'+route,budget(route)),cacheable?redis.get(key):null])
   if(cached){
     const identity:Identity=JSON.parse(cached)
     ensure(identity.id===sub&&identity.role===role,401,'Invalid identity')

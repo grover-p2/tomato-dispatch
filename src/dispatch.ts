@@ -1,20 +1,23 @@
 import {pool,tx,getOrder,type Client} from './db.js'
-import {ensure,shop,distance,type Point} from './domain.js'
+import {features} from './features.js'
+import {ensure,shop,distance,routeFits,type Order,type Point} from './domain.js'
 import {nearby,fix} from './geo.js'
 
 type Lease={order_id:string,lease_id:string}
+export type RegionalLease=Lease & {lat:number,lng:number}
 export type DispatchJob=Lease & {radius:number}
 
 // A lease identifies one publication attempt, not an assignment. Reclaiming
 // a due row invalidates older queue deliveries, including delayed retries.
 export async function lease(){
-  const {rows}=await pool.query<Lease>(`
+  const {rows}=await pool.query<RegionalLease>(`
     WITH chosen AS (
       SELECT order_id FROM dispatch_jobs WHERE due_at<=now() AND lease_until<=now()
       ORDER BY due_at,order_id LIMIT 64 FOR UPDATE SKIP LOCKED
-    )
+    ), claimed AS (
     UPDATE dispatch_jobs j SET lease_until=now()+interval '5 seconds',lease_id=gen_random_uuid()
-    FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id`)
+    FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id)
+    SELECT c.*,d.shop_lat lat,d.shop_lng lng FROM claimed c JOIN details d ON d.id=c.order_id`)
   return rows
 }
 
@@ -35,28 +38,45 @@ async function schedule(c:Client,id:string,offer?:string,empty=false){
       END WHERE order_id=$1`,[id,offer??null,empty])
 }
 
-async function reserve(c:Client,id:string,candidates:string[],origin:Point,radius:number){
-  if(!candidates.length)return
-  const {rows}=await c.query<{rider_id:string,slot:number}>(`
-    SELECT s.rider_id,s.slot
-    FROM unnest($1::uuid[]) WITH ORDINALITY AS rank(id,pos)
-    JOIN rider_slots s ON s.rider_id=rank.id
-    LEFT JOIN (SELECT rider_id,max(expires_at) last_try FROM offers
-               WHERE order_id=$2 GROUP BY rider_id) history ON history.rider_id=s.rider_id
-    WHERE NOT EXISTS (SELECT 1 FROM offers b WHERE b.rider_id=s.rider_id
-      AND b.slot=s.slot AND b.state IN ('PENDING','ACCEPTED'))
-    ORDER BY history.last_try ASC NULLS FIRST,rank.pos,s.slot
-    LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,[candidates,id])
-  const slot=rows[0]
-  if(!slot)return
-  const current=await fix(slot.rider_id)
-  if(!current||distance(origin,current)>radius)return
-  // A rival order may have committed since our candidate statement's snapshot.
-  // The partial unique indexes arbitrate at insertion, independent of the scan.
-  const booked=await c.query<{id:string}>(`INSERT INTO offers(order_id,rider_id,slot)
-    SELECT id,$2,$3 FROM orders WHERE id=$1 AND status='READY' AND paid AND rider_id IS NULL
-    ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot])
-  return booked.rows[0]?.id
+// The actor row serializes decisions spanning different physical slots.
+// A fresh statement after taking that lock sees the previous holder's commit.
+async function compatible(c:Client,rider:string,start:Point,order:Order){
+  if(!features.batching)return true
+  const {rows}=await c.query<Order>(`SELECT d.id,d.lat,d.lng,d.shop_lat,d.shop_lng,d.status
+    FROM offers f JOIN details d ON d.id=f.order_id
+    WHERE f.rider_id=$1 AND f.order_id<>$2 AND f.state IN ('PENDING','ACCEPTED')`,
+    [rider,order.id])
+  return routeFits(start,rows,order,features)
+}
+
+async function reserve(c:Client,order:Order,candidates:string[],radius:number){
+  const id=order.id
+  while(candidates.length){
+    const {rows}=await c.query<{rider_id:string,slot:number}>(`
+      SELECT s.rider_id,s.slot
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS rank(id,pos)
+      JOIN rider_slots s ON s.rider_id=rank.id
+      JOIN actors a ON a.id=s.rider_id
+      LEFT JOIN (SELECT rider_id,max(expires_at) last_try FROM offers
+                 WHERE order_id=$2 GROUP BY rider_id) history ON history.rider_id=s.rider_id
+      WHERE NOT EXISTS (SELECT 1 FROM offers b WHERE b.rider_id=s.rider_id
+        AND b.slot=s.slot AND b.state IN ('PENDING','ACCEPTED'))
+      ORDER BY history.last_try ASC NULLS FIRST,rank.pos,s.slot
+      LIMIT 1 FOR NO KEY UPDATE OF a,s SKIP LOCKED`,[candidates,id])
+    const slot=rows[0]
+    if(!slot)return
+    const current=await fix(slot.rider_id)
+    if(!current||distance(shop(order),current)>radius||
+       !await compatible(c,slot.rider_id,current,order)){
+      candidates=candidates.filter(r=>r!==slot.rider_id)
+      continue
+    }
+    // A stale discovery snapshot cannot bypass either partial unique index.
+    const booked=await c.query<{id:string}>(`INSERT INTO offers(order_id,rider_id,slot)
+      SELECT id,$2,$3 FROM orders WHERE id=$1 AND status='READY' AND paid AND rider_id IS NULL
+      ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot])
+    return booked.rows[0]?.id
+  }
 }
 
 export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
@@ -88,7 +108,7 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
       if(prev.live&&await fix(prev.rider_id))return schedule(c,id,prev.id)
       await c.query("UPDATE offers SET state='EXPIRED' WHERE id=$1 AND state='PENDING'",[prev.id])
     }
-    const offer=await reserve(c,id,candidates,shop(order),radius)
+    const offer=await reserve(c,order,candidates,radius)
     await schedule(c,id,offer,!watching&&candidates.length===0)
   })
 }
@@ -104,7 +124,7 @@ export async function inbox(rider:string){
 
 export async function accept(rider:string,offer:string){
   try{
-    return await tx(async c=>{
+    const result=await tx(async c=>{
       // This lookup identifies the parent only. No eligibility decision uses it.
       const item=await c.query<{order_id:string}>(
         'SELECT order_id FROM offers WHERE id=$1 AND rider_id=$2',[offer,rider])
@@ -116,7 +136,18 @@ export async function accept(rider:string,offer:string){
       const held=await c.query(`SELECT id FROM offers WHERE id=$1 AND order_id=$2
         AND rider_id=$3 AND state='PENDING' FOR UPDATE`,[offer,id,rider])
       ensure(held.rowCount,409,'Offer closed')
-      ensure(await fix(rider),409,'Rider offline')
+      await c.query('SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE',[rider])
+      const current=await fix(rider)
+      ensure(current,409,'Rider offline')
+      if(!await compatible(c,rider,current,o)){
+        // Movement or a pickup can change the route while the offer is pending.
+        const revoked=await c.query(`UPDATE offers SET state='CANCELLED'
+          WHERE id=$1 AND state='PENDING' AND expires_at>clock_timestamp()`,[offer])
+        ensure(revoked.rowCount,409,'Offer expired')
+        await c.query(`UPDATE dispatch_jobs SET lease_id=NULL,lease_until='-infinity',
+          due_at=clock_timestamp() WHERE order_id=$1`,[id])
+        return null
+      }
       // The reservation already owns one unique physical slot. Convert it in place.
       const won=await c.query(`UPDATE offers SET state='ACCEPTED' WHERE id=$1 AND order_id=$2
         AND rider_id=$3 AND state='PENDING' AND expires_at>clock_timestamp()`,[offer,id,rider])
@@ -127,6 +158,8 @@ export async function accept(rider:string,offer:string){
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
       return getOrder(id,c)
     })
+    ensure(result,409,'Route changed, offer withdrawn')
+    return result
   }catch(err){
     if((err as {code?:string}).code==='P3001')ensure(false,409,'Offer expired')
     throw err
@@ -151,3 +184,4 @@ export async function reject(rider:string,offer:string){
     return {offer_id:offer,order_id:id,rejected:true}
   })
 }
+

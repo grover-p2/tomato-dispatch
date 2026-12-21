@@ -26,7 +26,7 @@ for(let i=0;i<100&&(await inbox(r)).length<2;i++)await sleep(100)
 assert.equal((await inbox(r)).length,2)
 assert.equal(sql("SELECT count(*) FROM order_outbox e JOIN orders o ON e.order_id=o.id WHERE o.customer_id='"+c.id+"' AND e.processed_at IS NOT NULL"),'22')
 console.log('Queued orders survived worker stop. Surge assigned two slots beyond 5 km.')
-cache('SET','rate:'+r.id,'1200','EX','2')
+cache('SET','rate:v2:'+r.id+':GET:/api/riders/:id/offers','1800','EX','2')
 assert.equal((await request('/riders/'+r.id+'/offers',r)).code,429)
 console.log('Shared request limit returned 429.')
 

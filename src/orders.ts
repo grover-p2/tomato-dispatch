@@ -46,6 +46,7 @@ export async function change(u:User,id:string,to:State){
   return tx(async c=>{
     const o=await getOrder(id,c)
     transition(o,u,to)
+    if(o.rider_id)await c.query('SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE',[o.rider_id])
     await c.query('UPDATE orders SET status=$2,updated_at=clock_timestamp() WHERE id=$1',[id,to])
     if(to==='CANCELLED'||to==='DELIVERED'){
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])

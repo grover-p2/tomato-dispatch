@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {plan,transition,surgeRadius,type Order,type User} from '../src/domain.js'
+import {plan,transition,surgeRadius,routeFits,type Order,type User} from '../src/domain.js'
 
 const o:Order={id:'a',customer_id:'c',restaurant_id:'s',rider_id:null,lat:28.64,lng:77.2,
   shop_lat:28.62,shop_lng:77.2,paid:false,total:500,status:'PLACED',created_at:new Date(),updated_at:new Date()}
@@ -21,9 +21,20 @@ test('shortest feasible paired trip and ETA',()=>{
   assert.equal(p.stops[2].order_id,'b')
   assert.ok(p.stops[3].eta_seconds>p.stops[2].eta_seconds)
 })
-test('surge expands at 20',()=>{
-  assert.equal(surgeRadius(19,5,8),5)
-  assert.equal(surgeRadius(20,5,8),8)
+test('only expand for significant unmet local demand',()=>{
+  assert.equal(surgeRadius(20,18,5,8,4,1.5),5)
+  assert.equal(surgeRadius(3,0,5,8,4,1.5),5)
+  assert.equal(surgeRadius(6,4,5,8,4,1.5),8)
+})
+test('both pickup and drop distance and incremental ETA constrain admission',()=>{
+  const p={lat:28.61,lng:77.2}
+  const a:Order={...o,status:'READY'},b={...a,id:'b'}
+  const bounds={pickupKm:2,dropKm:3,maxDetourSeconds:300}
+  assert.ok(routeFits(p,[a],b,bounds))
+  assert.ok(!routeFits(p,[a],{...b,shop_lat:28.66},bounds))
+  assert.ok(!routeFits(p,[a],{...b,lat:28.7},bounds))
+  assert.ok(!routeFits(p,[a],b,{...bounds,maxDetourSeconds:119}))
+  assert.ok(!routeFits({lat:28.639,lng:77.2},[{...a,status:'PICKED_UP'}],{...b,shop_lat:28.633}, {...bounds,maxDetourSeconds:5}))
 })
 
 import {classify,type Evidence} from '../src/delays.js'

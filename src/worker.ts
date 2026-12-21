@@ -4,11 +4,8 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {dispatch,lease,exhausted,type DispatchJob} from './dispatch.js'
 import {cleanup,redis,redisUrl} from './geo.js'
 import {pool} from './db.js'
-import {surgeRadius,ensure} from './domain.js'
+import {regionalJobs} from './surge.js'
 
-const normal=Number(process.env.RADIUS_KM??5)
-const expanded=Number(process.env.SURGE_RADIUS_KM??normal)
-ensure(normal>0&&expanded>=normal&&expanded<=100,500,'Invalid radius')
 const opts={connection:{url:redisUrl,maxRetriesPerRequest:null}}
 const queue=new Queue('dispatch',opts)
 const worker=new Worker<DispatchJob>('dispatch',async job=>dispatch(job.data),
@@ -34,8 +31,8 @@ while(running){
     await relayReady()
     const jobs=await lease()
     if(jobs.length){
-      const radius=surgeRadius(jobs.length,normal,expanded)
-      await queue.addBulk(jobs.map(job=>({name:'offer',data:{...job,radius},
+      const ranked=await regionalJobs(jobs)
+      await queue.addBulk(ranked.map(job=>({name:'offer',data:job,
         opts:{jobId:job.lease_id,removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
     }
     await sleep(jobs.length===64?10:100)

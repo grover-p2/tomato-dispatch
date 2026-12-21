@@ -16,6 +16,7 @@ const app=Fastify({logger:{level:process.env.LOG_LEVEL??'info',redact:['req.head
 app.setErrorHandler((err,req,reply)=>{
   const e=err as Error & {statusCode?:number}
   const code=e.statusCode??500
+  if(code===429)reply.header('Retry-After',String((e as {retryAfter?:number}).retryAfter??60))
   if(code>=500)req.log.error({name:e.name,status:code,causeCode:(e as {code?:string}).code},'Request failed')
   reply.status(code).send({error:{code,message:code>=500?'Service unavailable':e.message}})
 })
@@ -66,7 +67,7 @@ const capacity={type:'integer',minimum:1,maximum:10}
 const identities={type:'array',items:obj(identity)}
 if(process.env.ENABLE_EVAL==='true'){
   app.post<{Body:Seed}>('/api/eval/actors',{
-    onRequest:async req=>limit('eval:'+req.ip,30),
+    onRequest:async req=>limit('eval:'+req.ip,600),
     schema:{summary:'Issue evaluation identities',body:obj({
       riders:count,restaurants:count,customers:count,near:point,rider_capacity:capacity
     }),response:{200:obj({
@@ -88,7 +89,7 @@ await app.register(async hooks=>{
       else done(e as Error)
     }
   })
-  hooks.post<{Body:Event}>('/api/payments/webhook',{schema:{
+  hooks.post<{Body:Event}>('/api/payments/webhook',{onRequest:async req=>limit('webhook:'+req.ip,6000),schema:{
     summary:'Payment provider — t=seconds,v1=hex HMAC-SHA256 of timestamp.rawBody',
     headers:{type:'object',properties:{'x-signature':str},required:['x-signature']},
     response:{200:{...orderSchema,properties:{...orderSchema.properties,duplicate:{type:'boolean'}}}},

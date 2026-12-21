@@ -1,3 +1,4 @@
+import {features} from './features.js'
 import {EventEmitter} from 'node:events'
 import {Redis} from 'ioredis'
 import {env} from './db.js'
@@ -89,12 +90,16 @@ export async function nearest(p:Point,km:number,exclude?:string){
 export async function nearby(p:Point,km:number){
   return (await nearest(p,km)).map(r=>r.id)
 }
+// Atomic one-minute windows start with the first request. Counters are shared
+// across all replicas and expire even when the client disappears.
 export async function limit(key:string,max:number){
-  const count=Number(await redis.eval(`
+  if(!features.rateLimits)return
+  const seconds=Number(await redis.eval(`
     local n=redis.call('INCR',KEYS[1])
     if n==1 then redis.call('EXPIRE',KEYS[1],60) end
-    return n`,1,'rate:'+key))
-  ensure(count<=max,429,'Rate limit exceeded')
+    if n>tonumber(ARGV[1]) then return math.max(1,redis.call('TTL',KEYS[1])) end
+    return 0`,1,'rate:v2:'+key,max))
+  if(seconds>0)throw Object.assign(new Error('Rate limit exceeded'),{statusCode:429,retryAfter:seconds})
 }
 export async function notify(id:string,rider?:string|null){
   localUpdates.emit('update','o:'+id)

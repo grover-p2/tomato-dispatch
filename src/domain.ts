@@ -66,4 +66,21 @@ export function plan(start:Point,orders:Order[]){
   visit(start,orders,0,0,[])
   return best
 }
-export const surgeRadius=(due:number,normal:number,expanded:number)=>due>=20?expanded:normal
+export function routeFits(start:Point,existing:Order[],next:Order,
+    bounds:{pickupKm:number,dropKm:number,maxDetourSeconds:number}){
+  if(!existing.length)return true
+  if(existing.some(o=>distance(o,next)>bounds.dropKm||
+    (o.status==='READY'&&distance(shop(o),shop(next))>bounds.pickupKm)))return false
+  // Use exactly the same stop ordering as the tracking endpoint, including tie breaks.
+  const sorted=(orders:Order[])=>[...orders].sort((a,b)=>a.id.localeCompare(b.id))
+  const combined=plan(start,sorted([...existing,next])).stops
+  const baseline=[...plan(start,sorted(existing)).stops,...plan(start,[next]).stops]
+  return combined.every(stop=>{
+    const solo=baseline.find(s=>s.order_id===stop.order_id&&s.action===stop.action)
+    return !!solo&&stop.eta_seconds-solo.eta_seconds<=bounds.maxDetourSeconds
+  })
+}
+export function surgeRadius(demand:number,free:number,normal:number,expanded:number,
+    minDemand:number,ratio:number){
+  return demand>=minDemand&&demand>free&&demand>=free*ratio?expanded:normal
+}
