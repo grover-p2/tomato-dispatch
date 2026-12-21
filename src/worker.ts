@@ -35,11 +35,13 @@ function stop(){
 }
 for(const signal of ['SIGINT','SIGTERM']) process.on(signal,stop)
 let cleaned=0
+let lastWork=Date.now()
 while(running){
   try{
     await relayReady()
     const jobs=await lease()
     if(jobs.length){
+      lastWork=Date.now()
       const ranked=await regionalJobs(jobs)
       await queue.addBulk(ranked.map(job=>({name:'offer',data:job,
         opts:{jobId:job.lease_id,removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
@@ -50,7 +52,9 @@ while(running){
       cleaned=Date.now()
     }
     lastSuccess=Date.now()
-    await sleep(jobs.length===64?10:100)
+    // Limit cross-provider database traffic when the fleet has been idle.
+    const interval=Date.now()-lastWork>30000?1000:100
+    await sleep(jobs.length===64?10:interval)
   }catch(e){console.error('Relay failed',e);await sleep(500)}
 }
 await worker.close()

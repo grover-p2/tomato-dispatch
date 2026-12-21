@@ -28,6 +28,7 @@ await app.register(swagger,{openapi:{info:{title:'Tomato Dispatch',version:'2.0.
 await app.register(ui,{routePrefix:'/docs'})
 app.get('/openapi.json',{schema:{hide:true}},()=>app.swagger())
 let draining=false
+app.get('/',{schema:{hide:true}},async(_,reply)=>reply.redirect('/docs'))
 app.get('/health',async()=>({ok:true}))
 app.get('/ready',async()=>{
   ensure(!draining&&trackingReady(),503,'Service unavailable')

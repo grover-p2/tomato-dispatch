@@ -24,6 +24,9 @@ async function smoke(){
   for(;;){
     try{
       assert.equal((await send('/ready')).ok,true)
+      const root=await fetch(base+'/',{redirect:'manual',signal:AbortSignal.timeout(15000)})
+      assert.equal(root.status,302)
+      assert.equal(root.headers.get('location'),'/docs')
       break
     }catch(e){if(Date.now()>until)throw e;await sleep(4000)}
   }
