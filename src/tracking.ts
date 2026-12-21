@@ -34,16 +34,18 @@ function leave(key:string,client:Listener){
   listeners?.delete(client)
   if(!listeners?.size)channels.delete(key)
 }
-const subscriber=new Redis(redisUrl,{connectionName:'tomato-tracking',autoResubscribe:true})
+const subscriber=new Redis(redisUrl,{lazyConnect:true,connectionName:'tomato-tracking',autoResubscribe:true})
 subscriber.on('error',e=>console.error('SSE subscriber',e.message))
 function invalidate(key:string){
   for(const client of channels.get(key)??[])client.refresh()
 }
 export async function listen(){
-  subscriber.on('messageBuffer',(channel:Buffer,key:Buffer)=>{
-    if(channel.toString()===topic)invalidate(key.toString())
+  subscriber.on('pmessage',(_pattern,channel,key)=>{
+    if(channel===topic)invalidate(key)
   })
-  await subscriber.subscribe(topic)
+  await subscriber.connect()
+  const subscriptions=await subscriber.psubscribe(topic)
+  console.log('Tracking subscription',topic,subscriptions)
   localUpdates.on('update',invalidate)
 }
 export function shutdown(){

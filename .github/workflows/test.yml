@@ -29,8 +29,10 @@ jobs:
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3001/ready
       - name: Verify Redis subscribers and remote tracking
         run: |
-          docker compose exec -T redis redis-cli PUBSUB NUMSUB tomato:updates
-          docker compose exec -T api sh -c 'grep -nE "messageBuffer|listenerCount|message\x22" node_modules/ioredis/built/DataHandler.js || true'
+          docker compose exec -T redis redis-cli PUBSUB NUMPAT
+          docker compose exec -T redis redis-cli CLIENT LIST TYPE PUBSUB
+          docker compose logs api | grep -E 'Tracking subscription|SSE subscriber' || true
+          docker compose exec -T redis redis-cli PUBLISH tomato:updates probe
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           SECOND_API=http://127.0.0.1:3001 node --test test/tracking.mjs
       - name: Test JWTs, ownership, disabled mode and exact actor counts
