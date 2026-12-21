@@ -13,7 +13,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: node scripts/setup.mjs --eval
-      - run: npm ci && npm run build && npm test
+      - run: npm ci && npm run build && npm test && node --test test/reconnect.mjs
       - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
       - run: docker compose run --rm --no-deps migrate
       - name: Verify Prisma migration status

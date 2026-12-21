@@ -155,11 +155,46 @@ await fetch('http://localhost:3000/api/payments/webhook',{
 
 ### Live tracking
 
-```sh
-curl -N -H "Authorization: Bearer TOKEN" http://localhost:3000/api/orders/ORDER_UUID/track
+`GET /api/orders/:id/track` requires the owning customer's JWT. In evaluation mode take the token from `customers[i].token` returned by POST /api/eval/actors. Use that same customer to create the order. Use the returned order id in the URL. Missing or expired credentials return 401. Other customers, riders, restaurants and admins receive 403 for an existing order. Unknown orders return 404. These errors are JSON before streaming begins.
+
+In PowerShell set CUSTOMER_TOKEN and ORDER_ID for the current shell, then choose a reader.
+
+```powershell
+# Print raw frames
+curl.exe -N -H "Authorization: Bearer $env:CUSTOMER_TOKEN" "http://127.0.0.1:3000/api/orders/$env:ORDER_ID/track"
+
+# Print JSON and reconnect after network interruptions
+node scripts/track.mjs $env:ORDER_ID
 ```
 
-SSE sends a full JSON snapshot in each data frame. Use fetch streaming for browser clients that need an Authorization header. The customer and admin can subscribe. A subscriber gets current state on connect, invalidations on rider and order changes, and periodic refresh for missed events. Reconnect for latest state. No historical replay. Disable proxy buffering and use a read timeout over 30 seconds.
+Browser clients should use streaming fetch with the Authorization header. Native EventSource cannot set a custom bearer header. Keep JWTs out of URLs. Use an AbortController to stop reading when the view closes.
+
+**Wire format**
+
+HTTP 200 uses text/event-stream. Each blank line ends a frame. The first control frame advertises the reconnect delay. The first default `message` event contains the current state. Subsequent messages replace the entire snapshot, including nulls. Example for a pickup in transit
+
+```text
+retry: 3000
+
+data: {"id":"3470bf5f-0101-4805-9f0c-47cbb6d23762","status":"PICKED_UP","total":24900,"paid":true,"rider_id":"af97db07-2263-4898-a99d-b822e61d38c4","location":{"lat":46.01,"lng":75,"at":1797843600000,"observed_at":1797843600000},"location_status":"live","eta_seconds":251,"eta_source":"distance_estimate"}
+
+: heartbeat
+
+```
+
+- `location_status` is unassigned, live, unavailable or ended. Only the assigned rider's fix is exposed. No customer IDs, other orders, route stops, delivery addresses or payment references are streamed.
+- `at` is Redis receipt time and `observed_at` is sample time, both Unix milliseconds. At 60 seconds from the earlier timestamp the service refreshes the snapshot. A missing or stale fix clears location and assigned ETA until a fresh ping. Clients should also hide expired points while disconnected.
+- Redis Pub/Sub sends order and rider invalidations across API processes. The gateway rereads authorized state and suppresses duplicates. A five-second refresh repairs missed messages. Rapid changes can coalesce. Reconnect to any instance for current state. There is no historical event log or Last-Event-ID replay.
+- Idle streams send a comment heartbeat about every 15–20 seconds. Disable proxy buffering and set read timeouts above 35 seconds. The [Node reader](scripts/track.mjs) reconnects after three seconds on unexpected EOF or network failure and drops a stalled connection after 35 seconds. JWT expiry closes the stream. Obtain fresh credentials on 401. Stop on 403 or 404.
+- DELIVERED sends zero remaining seconds and CANCELLED sends null. Both clear GPS and end the stream. Disconnect removes listener registrations and timers. Slow connections with over 64 KiB buffered are dropped.
+
+**How to read the estimate**
+
+ETA is remaining seconds. Each leg uses Haversine distance × 1.25 for road detours at 20 km/h, rounded up to whole seconds. This estimates travel from coordinates. It does not use a street network, traffic or actual navigation instructions.
+
+Before assignment the estimate includes the restaurant-to-customer leg, two pickup minutes, and 12 minutes of preparation for PLACED or eight for ACCEPTED. With an assigned rider, READY includes rider to restaurant, pickup time and onward delivery. PICKED_UP removes that restaurant stop. On batched routes the estimate can include intervening stops but the stream exposes only this order's ETA.
+
+Run `node --test test/reconnect.mjs` for the reader. On a fresh disposable Compose stack with evaluation enabled, run `node --test test/tracking.mjs` for the HTTP flow. CI connects to a second API through SECOND_API, supplies ADMIN_TOKEN to verify denial, and runs the real 60-second silence test alongside it.
 
 ### Dispatch guarantees and recovery
 
