@@ -4,7 +4,16 @@ import {createHmac,randomUUID} from 'node:crypto'
 export const base=process.env.BASE_URL||'http://127.0.0.1:3000'
 export const near={lat:28.61,lng:77.21}
 export const sleep=ms=>new Promise(r=>setTimeout(r,ms))
-export async function request(path,user,body,headers={},stream=false){
+export const metrics={requests:0,errors:0}
+export async function request(...args){
+  metrics.requests++
+  try{
+    const result=await send(...args)
+    if((result.code??result.status)>=400)metrics.errors++
+    return result
+  }catch(e){metrics.errors++;throw e}
+}
+async function send(path,user,body,headers={},stream=false){
   const raw=typeof body==='string'?body:JSON.stringify(body)
   const res=await fetch(base+'/api'+path,{method:body===undefined?'GET':'POST',
     headers:{...(raw?{'Content-Type':'application/json'}:{}),...(user?{Authorization:'Bearer '+user.token}:{}),...headers},

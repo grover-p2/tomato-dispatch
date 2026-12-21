@@ -133,3 +133,21 @@ export async function accept(rider:string,offer:string){
   }
 }
 
+
+export async function reject(rider:string,offer:string){
+  return tx(async c=>{
+    const item=await c.query<{order_id:string}>(
+      'SELECT order_id FROM offers WHERE id=$1 AND rider_id=$2',[offer,rider])
+    ensure(item.rowCount,404,'Offer not found')
+    const id=item.rows[0].order_id
+    const o=await getOrder(id,c)
+    ensure(o.status==='READY'&&!o.rider_id,409,'Order unavailable')
+    const schedule=await c.query(`UPDATE dispatch_jobs SET due_at=clock_timestamp(),
+      lease_id=NULL,lease_until='-infinity',failures=0 WHERE order_id=$1`,[id])
+    ensure(schedule.rowCount,409,'Offer closed')
+    const changed=await c.query(`UPDATE offers SET state='CANCELLED'
+      WHERE id=$1 AND rider_id=$2 AND state='PENDING' AND expires_at>clock_timestamp()`,[offer,rider])
+    ensure(changed.rowCount,409,'Offer closed')
+    return {offer_id:offer,order_id:id,rejected:true}
+  })
+}

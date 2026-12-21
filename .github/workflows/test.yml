@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -18,6 +18,8 @@ jobs:
       - run: docker compose run --rm --no-deps migrate
       - name: Verify Prisma migration status
         run: docker compose run --rm --no-deps migrate npx --no-install prisma migrate status
+      - name: Install test-only booking history
+        run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/audit.sql
       - name: Run local dashboard delivery against the stack
         run: |
           docker compose -f compose.yaml -f compose.local.yaml up -d --no-deps --wait demo
@@ -57,7 +59,10 @@ jobs:
           SECOND_API=http://127.0.0.1:3001 node --test test/dispatch.mjs
       - name: Cross-instance GPS ordering, radius, validation and real offline cutoff
         run: DISABLED_URL=http://127.0.0.1:3001 node --test --test-concurrency=3 test/http.mjs test/location.mjs test/silence.mjs
-      - run: npm run simulate -- 300
+      - name: Run both timed moving-fleet workloads
+        run: |
+          QA_DB=1 npm run simulate -- 200
+          QA_DB=1 npm run simulate -- 300
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
       - run: node test/recovery.mjs
       - name: Benchmark five-second GPS updates through authenticated HTTP

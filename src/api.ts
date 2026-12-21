@@ -7,7 +7,7 @@ import {ensure,authorize,type Point,type State,type Order} from './domain.js'
 import {create,change,type Create} from './orders.js'
 import {payment,verify,type Event} from './payments.js'
 import {notify,ping,limit,redis,nearest,fix,type LocationInput} from './geo.js'
-import {accept,inbox} from './dispatch.js'
+import {accept,inbox,reject} from './dispatch.js'
 import {snapshot,route,track,listen,shutdown} from './tracking.js'
 import {ask,ops} from './support.js'
 
@@ -166,6 +166,13 @@ await app.register(async api=>{
       response:{200:obj({offers:{type:'array',items:obj({
         offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}
       })}})}}},req=>inbox(req.params.id))
+    riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/reject',
+      {schema:{...secure,summary:'Decline a pending offer and request redispatch',params:obj({id:uuid,offerId:uuid})}},
+      async req=>{
+        ensure(req.body===undefined||(typeof req.body==='object'&&req.body!==null&&
+          !Array.isArray(req.body)&&Object.keys(req.body).length===0),400,'Expected an empty request')
+        return reject(req.params.id,req.params.offerId)
+      })
     riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/accept',
       {schema:{...secure,response:orderResponse,params:obj({id:uuid,offerId:uuid})}},
       async req=>{

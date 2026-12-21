@@ -46,10 +46,10 @@ test('customer-scoped unique key, JSON equality and simultaneous body conflicts'
   assert.equal((await request('/orders',customer,body)).code,400)
   assert.equal((await post(key,body,shop)).code,403)
   assert.equal((await post(key,body,rider)).code,403)
-  const group=await Promise.all(Array.from({length:40},(_,i)=>
+  const group=await Promise.all(Array.from({length:50},(_,i)=>
     post(key,i%2?body:{total:500,restaurant_id:shop.id})))
   assert.equal(group.filter(r=>r.code===201).length,1)
-  assert.equal(group.filter(r=>r.code===200).length,39)
+  assert.equal(group.filter(r=>r.code===200).length,49)
   assert.equal(new Set(group.map(r=>r.data.id)).size,1)
   const o=group[0].data
   for(const x of group)checkOrder(x.data,o,'PLACED')

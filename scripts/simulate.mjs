@@ -1,7 +1,19 @@
-import {api,near,ping,ready,claim,inbox,status,sleep} from './client.mjs'
+import {api,metrics,request,ping,event,sign,claim,inbox,status,sleep} from './client.mjs'
+import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
+import {performance} from 'node:perf_hooks'
 
-const count=Number(process.env.ORDERS||process.argv.find(x=>/^\d+$/.test(x))||200)
+const count=Number(process.env.ORDERS||process.argv[2]||200)
+assert.ok(Number.isInteger(count)&&count>0&&count<=1000)
+const near={lat:count===200?25:26,lng:77}
+const clock=()=>performance.now()
+const round=x=>Math.round(x*100)/100
+function distribution(values){
+  assert.ok(values.length&&values.every(x=>Number.isFinite(x)&&x>=0))
+  const sorted=[...values].sort((a,b)=>a-b)
+  const p=q=>round(sorted[Math.ceil(q*sorted.length)-1])
+  return {n:sorted.length,p50:p(.5),p95:p(.95),p99:p(.99)}
+}
 async function pool(items,fn){
   let cursor=0
   await Promise.all(Array.from({length:16},async()=>{
@@ -11,60 +23,168 @@ async function pool(items,fn){
     }
   }))
 }
+function database(ids){
+  const list=[...ids].map(id=>{assert.match(id,/^[a-f0-9-]{36}$/);return "'"+id+"'"}).join(',')
+  const sql=`WITH attempts AS (
+    SELECT order_id,min(recorded_at) AS offered,
+      min(recorded_at) FILTER (WHERE state='ACCEPTED') AS assigned,
+      count(*) FILTER (WHERE state='ACCEPTED') AS winners,
+      count(*) FILTER (WHERE state='EXPIRED') AS expired,
+      count(*) FILTER (WHERE state='CANCELLED') AS rejected,
+      max(load) AS peak,count(*) FILTER(WHERE load>capacity OR load<0 OR slot_load>1) AS violations
+    FROM qa_load WHERE order_id IN (${list}) GROUP BY order_id)
+    SELECT json_agg(json_build_object(
+      'dispatch',extract(epoch FROM offered-h.occurred_at)*1000,
+      'assignment',extract(epoch FROM assigned-h.occurred_at)*1000,
+      'status',o.status,'wins',winners,'violations',violations,'peak',peak,
+      'expired',expired,'rejected',rejected))
+    FROM attempts a JOIN orders o ON a.order_id=o.id
+    JOIN order_history h ON h.order_id=o.id AND h.event='READY'`
+  const rows=JSON.parse(execFileSync('docker',['compose','exec','-T','postgres','psql','-U','tomato',
+    '-d','tomato','-qAt','-v','ON_ERROR_STOP=1'],{input:sql+';',encoding:'utf8'}))
+  assert.equal(rows.length,count)
+  assert.ok(rows.every(r=>r.status==='DELIVERED'&&r.wins===1))
+  const sum=k=>rows.reduce((n,r)=>n+r[k],0)
+  return {dispatchMs:distribution(rows.map(r=>r.dispatch)),assignmentMs:distribution(rows.map(r=>r.assignment)),
+    dbDoubleAssignments:rows.filter(x=>x.wins>1).length,dbCapacityViolations:sum('violations'),
+    peakReservedAndAssigned:Math.max(...rows.map(x=>x.peak)),expired:sum('expired'),rejected:sum('rejected')}
+}
+
+const sse=[],gps=[],moves=new Map(),orders=new Map(),assigned=new Set(),delivered=new Set(),loads=new Map()
+let doubles=0,violations=0,peak=0,waves=0,rejected=0,ignored,streams=0
+async function subscribe([o,r]){
+  const res=await request('/orders/'+o.id+'/track',orders.get(o.id).customer,undefined,{},true)
+  assert.equal(res.status,200)
+  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer=''
+  async function next(){
+    for(;;){
+      while(!buffer.includes('\n\n')){
+        const chunk=await reader.read()
+        assert.ok(!chunk.done,'Stream ended before GPS update')
+        buffer+=chunk.value
+      }
+      const i=buffer.indexOf('\n\n'),line=buffer.slice(0,i)
+      buffer=buffer.slice(i+2)
+      if(!line.startsWith('data: '))continue
+      const frame=JSON.parse(line.slice(6))
+      assert.equal(frame.id,o.id)
+      assert.equal(frame.rider_id,r.id)
+      return frame
+    }
+  }
+  const first=await next()
+  assert.equal(first.status,'PICKED_UP')
+  return async()=>{
+    try{
+      for(;;){
+        const update=await next()
+        if(update.location?.at===first.location?.at)continue
+        const start=moves.get(r.id+':'+update.location?.lat.toFixed(6))
+        assert.ok(start!==undefined,'Unmatched GPS observation')
+        sse.push(clock()-start)
+        return
+      }
+    }finally{await reader.cancel()}
+  }
+}
 async function simulate(){
   const {riders,customers,restaurants}=await api('/eval/actors',null,{
     riders:100,restaurants:10,customers:100,near,rider_capacity:2})
-  const ids=new Set(),assigned=new Set(),delivered=new Set(),loads=new Map()
-  const start=Date.now()
-  let tick=0,peak=0
+  assert.equal(riders.length,100)
+  const start=clock()
   async function move(){
-    tick++
-    await pool(riders,(r,i)=>ping(r,{lat:near.lat+0.01*Math.sin(i+tick/5),
-      lng:near.lng+0.01*Math.cos(3*i+tick/5)}))
-  }
-  await move()
-  const timer=setInterval(()=>move().catch(err=>{console.error(err);process.exitCode=1}),5000)
-  try{
-    await pool(Array.from({length:count}),async(_,i)=>{
-      const o=await ready(customers[i%100],restaurants[i%10])
-      ids.add(o.id)
+    const wave=++waves
+    await pool(riders,async(r,i)=>{
+      const lat=near.lat+.01*Math.sin(i+wave/5)
+      const sent=clock()
+      moves.set(r.id+':'+lat.toFixed(6),sent)
+      const answer=await ping(r,{lat,lng:near.lng+.01*Math.cos(3*i+wave/5)})
+      assert.equal(answer.applied,true)
+      gps.push(clock()-sent)
     })
-    assert.equal(ids.size,count)
-    const readyMs=Date.now()-start
+  }
+  const pending=[]
+  const timer=setInterval(()=>pending.push(move().catch(e=>e)),5000)
+  const ignoreCount=Number(process.env.TIMEOUT_OFFERS??1)
+  assert.ok([0,1].includes(ignoreCount))
+  const rejectCount=Number(process.env.REJECT_OFFERS??Math.min(4,count-ignoreCount))
+  assert.ok(Number.isInteger(rejectCount)&&rejectCount>=0&&rejectCount<=count-ignoreCount)
+  try{
+    await move()
+    await pool(Array.from({length:count}),async(_,i)=>{
+      const customer=customers[i%100],shop=restaurants[i%10]
+      const o=await api('/orders',customer,{restaurant_id:shop.id,total:100+i,
+        delivery_location:{lat:near.lat+.015,lng:near.lng+.01}},{'Idempotency-Key':crypto.randomUUID()})
+      const raw=event(o)
+      await api('/payments/webhook',null,raw,sign(raw))
+      await status(o,shop,'ACCEPTED')
+      await sleep(50+i%100)
+      const sent=clock()
+      await status(o,shop,'READY')
+      orders.set(o.id,{customer,sent})
+    })
+    assert.equal(orders.size,count)
     while(delivered.size<count){
-      assert.ok(Date.now()-start<120000,'Simulation exceeded two minutes')
+      assert.ok(clock()-start<120000,'Simulation exceeded two minutes')
       const batch=[]
       await pool(riders,async r=>{
-        const offers=await inbox(r)
-        await Promise.all(offers.filter(x=>ids.has(x.order_id)).map(async x=>{
-          const o=await api(claim(r,x),r,{})
+        for(const f of await inbox(r)){
+          const item=orders.get(f.order_id)
+          if(!item)continue
+          item.firstSeen??=clock()-item.sent
+          if(ignoreCount&&!ignored)ignored=f
+          if(ignored?.offer_id===f.offer_id)continue
+          if(rejected<rejectCount&&!item.declined&&f.order_id!==ignored?.order_id){
+            item.declined=r.id
+            rejected++
+            const result=await api(claim(r,f).replace('/accept','/reject'),r,{})
+            assert.equal(result.rejected,true)
+            continue
+          }
+          const o=await api(claim(r,f),r,{})
           assert.equal(o.rider_id,r.id)
-          assert.equal(o.id,x.order_id)
-          assert.ok(!assigned.has(o.id),'Duplicate assignment')
+          assert.equal(o.id,f.order_id)
+          if(assigned.has(o.id))doubles++
           assigned.add(o.id)
           const load=(loads.get(r.id)||0)+1
           loads.set(r.id,load)
           peak=Math.max(peak,load)
-          assert.ok(load<=r.capacity,'Capacity exceeded')
+          if(load>r.capacity)violations++
           batch.push([o,r])
-        }))
+        }
       })
-      if(!batch.length){await sleep(200);continue}
+      if(!batch.length){await sleep(600);continue}
       await pool(batch,([o,r])=>status(o,r,'PICKED_UP'))
-      await sleep(5100)
+      const observers=await Promise.all(batch.slice(0,24).map(subscribe))
+      streams=Math.max(streams,observers.length)
+      await Promise.all([sleep(5100),...observers.map(read=>read())])
       await pool(batch,async([o,r])=>{
         const done=await status(o,r,'DELIVERED')
         assert.equal(done.status,'DELIVERED')
         loads.set(r.id,loads.get(r.id)-1)
         delivered.add(o.id)
       })
-      console.log(delivered.size+'/'+count+' delivered')
     }
-    assert.ok(Date.now()-start<120000)
-    console.log(JSON.stringify({readyMs,riders:riders.length,orders:ids.size,uniqueAssignments:assigned.size,
-      delivered:delivered.size,peakLoad:peak,pingRounds:tick,elapsedMs:Date.now()-start}))
-  } finally { clearInterval(timer) }
+  }finally{clearInterval(timer)}
+  for(const result of await Promise.all(pending))if(result instanceof Error)throw result
+  const elapsed=clock()-start
+  const db=process.env.QA_DB==='1'?database(orders.keys()):{}
+  const report={orders:count,riders:riders.length,elapsedMs:round(elapsed),uniqueAssignments:assigned.size,
+    assignmentSuccessPct:round(100*assigned.size/count),delivered:delivered.size,doubleAssignments:doubles,
+    capacityViolations:violations,peakAssigned:peak,rejections:rejected,ignoredOffers:ignored?1:0,
+    apiRequests:metrics.requests,apiErrors:metrics.errors,apiErrorPct:round(100*metrics.errors/metrics.requests),
+    waves,gpsPerSecond:round(gps.length*1000/elapsed),gpsMs:distribution(gps),
+    simultaneousStreams:streams,sseGpsMs:distribution(sse),
+    firstObservedMs:distribution([...orders.values()].map(x=>x.firstSeen)),...db}
+  console.log('SIMULATION '+JSON.stringify(report))
+  assert.equal(rejected,rejectCount)
+  if(process.env.QA_DB==='1'){
+    assert.equal(db.expired,ignoreCount)
+    assert.equal(db.rejected,rejectCount)
+    assert.equal(db.dbCapacityViolations+db.dbDoubleAssignments,0)
+  }
+  assert.equal(doubles+violations+metrics.errors,0)
+  assert.ok(elapsed<120000&&assigned.size===count&&delivered.size===count)
 }
-await simulate()
-
-
+try{await simulate()}catch(e){console.error('Aborted run',metrics);throw e}

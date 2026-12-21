@@ -1,6 +1,21 @@
--- Run only on a disposable CI database after the 300-order simulation.
-DO $$
+-- Run only on a disposable CI database after the QA suite and both simulations.
+DO $
 BEGIN
+ IF EXISTS(SELECT FROM qa_load WHERE load NOT BETWEEN 0 AND capacity
+    OR slot_load NOT BETWEEN 0 AND 1 OR order_load NOT BETWEEN 0 AND 1)
+ THEN RAISE EXCEPTION 'Historical booking overlap or invalid capacity release'; END IF;
+ IF EXISTS(SELECT order_id FROM qa_bookings WHERE state='ACCEPTED'
+    GROUP BY order_id HAVING count(*)>1)
+ THEN RAISE EXCEPTION 'Multiple historical assignments'; END IF;
+ IF EXISTS(SELECT f.id FROM offers f LEFT JOIN qa_bookings b ON b.offer_id=f.id
+    GROUP BY f.id HAVING count(*) FILTER (WHERE b.state='PENDING')<>1 OR
+    sum(delta)<>CASE WHEN f.state IN ('PENDING','ACCEPTED') THEN 1 ELSE 0 END)
+ THEN RAISE EXCEPTION 'Booking accounting mismatch'; END IF;
+ IF EXISTS(SELECT FROM orders o JOIN offers f ON f.order_id=o.id
+    WHERE (f.state='PENDING' AND (o.status<>'READY' OR o.rider_id IS NOT NULL OR NOT o.paid))
+    OR (f.state='ACCEPTED' AND (o.status NOT IN ('READY','PICKED_UP') OR o.rider_id IS DISTINCT FROM f.rider_id))
+    OR (f.state='COMPLETED' AND o.status<>'DELIVERED'))
+ THEN RAISE EXCEPTION 'Orphan or terminal booking'; END IF;
  IF EXISTS (
    SELECT 1 FROM orders o LEFT JOIN order_outbox e ON e.order_id=o.id
    WHERE o.status IN ('READY','PICKED_UP','DELIVERED') AND e.id IS NULL
@@ -33,7 +48,7 @@ BEGIN
    SELECT 1 FROM orders o WHERE o.paid AND NOT EXISTS (
       SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.amount=o.total)
  ) THEN RAISE EXCEPTION 'Unmatched payment'; END IF;
- IF (SELECT count(*) FROM orders WHERE status='DELIVERED')<300
+ IF (SELECT count(*) FROM orders WHERE status='DELIVERED')<500
  THEN RAISE EXCEPTION 'Missing deliveries'; END IF;
 END $$;
 SELECT status,count(*) FROM orders GROUP BY status;
