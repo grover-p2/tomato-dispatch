@@ -1,7 +1,7 @@
 x-service: &service
   build: {context: ., target: runtime}
   restart: unless-stopped
-  environment:
+  environment: &runtime
     LOG_LEVEL: ${LOG_LEVEL:-info}
     DATABASE_URL: postgres://tomato:${PG_PASSWORD:?set PG_PASSWORD}@postgres:5432/tomato
     REDIS_URL: redis://redis:6379
@@ -44,6 +44,11 @@ services:
       postgres: {condition: service_healthy}
   api:
     <<: *service
+    environment:
+      <<: *runtime
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
     ports: ["127.0.0.1:${PORT:-3000}:3000"]
     healthcheck:
       test: ["CMD","node","-e","fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1))"]

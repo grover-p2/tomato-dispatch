@@ -109,4 +109,5 @@ test('real 30 second expiry and nearest untried rider',async()=>{
   await sleep(30200)
   assert.equal((await request(claim(a,first),a,{})).code,409)
   assert.equal((await waitFor(b))[0].order_id,o.id)
+  assert.equal((await api('/support/ask',c,{order_id:o.id,question:'why late?'})).delay_reason,'OFFER_TIMEOUT')
 })

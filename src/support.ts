@@ -1,66 +1,111 @@
-import {getOrder,pool} from './db.js'
-import {snapshot,type Snapshot} from './tracking.js'
-import {authorize,ensure,type User} from './domain.js'
+import {pool} from './db.js'
+import {snapshot} from './tracking.js'
+import {ensure,type User,type Order} from './domain.js'
 import {redis} from './geo.js'
+import {classify,reasons,type Evidence} from './delays.js'
+import {chooseTool,type Tool} from './support-model.js'
 
-const words=(s:string)=>s.toLowerCase().match(/[a-z]+/g)??[]
-const samples=[
-  'where is my order show location track delivery eta when will it arrive status rider food update how far away',
-  'why is my order late delivery delayed reason delay taking too long waiting still not arrived yet slow stuck overdue'
-].map(words)
-const vocab=new Set(samples.flat())
-const model=samples.map(tokens=>new Map([...vocab].map(w=>
-  [w,Math.log((tokens.filter(x=>x===w).length+1)/(tokens.length+vocab.size))])))
-function intent(q:string){
-  const tokens=words(q).filter(w=>vocab.has(w))
-  ensure(tokens.length,400,'Ask about order location or delay')
-  const scores=model.map(weights=>tokens.reduce((n,w)=>n+weights.get(w)!,0))
-  return scores[1]>scores[0]?'delay':'track'
+type Milestone={event:string,occurred_at:string}
+type RecordRow=Order & Omit<Evidence,'offline'> & {history:Milestone[]}
+const evidence=`
+  extract(epoch FROM now()-o.updated_at)::float8 AS age_seconds,
+  EXISTS(SELECT 1 FROM offers f WHERE f.order_id=o.id AND f.state='EXPIRED'
+         AND f.expired_at>=f.expires_at) AS timed_out,
+  EXISTS(SELECT 1 FROM dispatch_jobs j WHERE j.order_id=o.id
+         AND j.last_empty_at>=now()-interval '5 seconds') AS empty_search`
+
+async function offline(ids:string[]){
+  const result=new Set<string>()
+  if(!ids.length)return result
+  // A missing fix alone could mean a Redis flush. Require positive last-seen evidence.
+  try{
+    const values=await redis.mget(...ids.flatMap(id=>['fix:'+id,'last-ping:'+id]))
+    ids.forEach((id,i)=>{
+      const seen=Number(values[i*2+1])
+      if(!values[i*2]&&seen>0&&Date.now()-seen>=60000)result.add(id)
+    })
+  }catch{ /* Presence unknown. Other evidence remains usable. */ }
+  return result
 }
-function classify(o:Pick<Snapshot,'status'|'updated_at'|'rider_id'|'paid'|'location'>){
-  const age=(Date.now()-o.updated_at.getTime())/1000
-  if(['DELIVERED','CANCELLED'].includes(o.status))return 'CLOSED'
-  if(!o.paid)return 'PAYMENT_PENDING'
-  if(o.rider_id&&!o.location)return 'LOCATION_UNAVAILABLE'
-  if(o.status==='PLACED'&&age>=300)return 'RESTAURANT_CONFIRMATION'
-  if(o.status==='ACCEPTED'&&age>=1200)return 'PREPARATION'
-  if(o.status==='READY'&&age>=30&&!o.rider_id)return 'WAITING_FOR_RIDER'
-  if(o.status==='READY'&&age>=600&&o.rider_id)return 'AWAITING_PICKUP'
-  if(o.status==='PICKED_UP'&&age>=1800)return 'LONG_TRANSIT'
-  return 'NO_CONFIRMED_DELAY'
-}
-const reasons={
-  CLOSED:'The order is closed.',PAYMENT_PENDING:'Payment is pending.',
-  LOCATION_UNAVAILABLE:'There is no current rider location.',
-  RESTAURANT_CONFIRMATION:'The restaurant has not confirmed the paid order.',
-  PREPARATION:'Preparation has exceeded 20 minutes.',
-  WAITING_FOR_RIDER:'Food is ready and no rider has accepted yet.',
-  AWAITING_PICKUP:'Pickup has not been confirmed after ten minutes.',
-  LONG_TRANSIT:'The order has been in transit for at least 30 minutes.',
-  NO_CONFIRMED_DELAY:'No cause of delay is confirmed by the current data.'
+
+async function ownedTools(user:User,id:string){
+  ensure(user.role==='CUSTOMER',403,'Customer required')
+  const {rows}=await pool.query<RecordRow>(`SELECT o.id,o.customer_id,o.restaurant_id,o.status,o.paid,
+      o.total,o.lat,o.lng,o.shop_lat,o.shop_lng,o.rider_id,o.created_at,o.updated_at,${evidence},
+      COALESCE((SELECT json_agg(json_build_object('event',h.event,'occurred_at',h.occurred_at)
+        ORDER BY h.occurred_at) FROM order_history h WHERE h.order_id=o.id),'[]'::json) history
+      FROM details o WHERE o.id=$1 AND o.customer_id=$2`,[id,user.sub])
+  const row=rows[0]
+  ensure(row,403,'Order access denied')
+  const [view,silent]=await Promise.all([snapshot(row),offline(row.rider_id?[row.rider_id]:[])])
+  // Each closure reads the same scoped record. There is no model-controlled lookup.
+  function check(){
+    ensure(user.role==='CUSTOMER'&&row.customer_id===user.sub&&row.id===id.toLowerCase(),403,'Order access denied')
+  }
+  return {
+    get_order_details(){
+      check()
+      return {status:row.status,paid:row.paid,assigned:!!row.rider_id}
+    },
+    get_order_timeline(){check();return row.history},
+    get_rider_location(){check();return view.location},
+    get_order_eta(){check();return view.eta_seconds},
+    classify_delay_reason(){
+      check()
+      return classify({...row,offline:!!row.rider_id&&!view.location&&silent.has(row.rider_id)})
+    }
+  }
 }
 export async function ask(user:User,id:string,q:string){
-  const kind=intent(q)
-  const tools={
-    getOrder:async()=>{
-      const o=await getOrder(id)
-      authorize(o,user,true)
-      return snapshot(o)
-    },
-    classifyDelay:classify
+  ensure(user.role==='CUSTOMER',403,'Customer required')
+  // Deny access before contacting a third party. Never hold a DB connection while waiting.
+  const access=await pool.query('SELECT 1 FROM orders WHERE id=$1 AND customer_id=$2',[id,user.sub])
+  ensure(access.rowCount,403,'Order access denied')
+  const {tool,mode}=await chooseTool(q)
+  const tools=await ownedTools(user,id)
+  const calls:Tool[]=[]
+  function run<K extends Tool>(name:K):ReturnType<typeof tools[K]>{
+    calls.push(name)
+    return tools[name]() as ReturnType<typeof tools[K]>
   }
-  const o=await tools.getOrder()
-  const reason=tools.classifyDelay(o)
-  const position=o.location?' Rider at '+o.location.lat.toFixed(5)+', '+o.location.lng.toFixed(5)+'.':''
-  const eta=o.eta_seconds?' Estimated arrival in '+Math.ceil(o.eta_seconds/60)+' min.':''
-  return {order_id:id,status:o.status,intent:kind,delay_reason:reason,eta_seconds:o.eta_seconds,
-    tool_calls:['getOrder','classifyDelay'],
-    answer:'Order status is '+o.status+'.'+(kind==='delay'?' '+reasons[reason]:position)+eta}
+  const details=run('get_order_details')
+  const {status,assigned}=details
+  const closed=status==='CANCELLED'||status==='DELIVERED'
+  const reason=run('classify_delay_reason')
+  const eta=run('get_order_eta')
+  const parts=['Order status is '+status+'.']
+  let intent='track'
+  if(tool==='get_order_timeline'){
+    intent='pickup'
+    const timeline=run(tool)
+    const pickup=timeline.find(x=>x.event==='PICKED_UP')
+    if(pickup)parts.push('Yes, pickup was recorded at '+new Date(pickup.occurred_at).toISOString()+'.')
+    else if(status==='PICKED_UP'||status==='DELIVERED')parts.push('Yes, the order was picked up. The pickup time is unavailable.')
+    else if(status==='CANCELLED')parts.push('The order was cancelled. There is no recorded pickup.')
+    else parts.push('Pickup has not been confirmed.')
+  }else if(tool==='classify_delay_reason'){
+    intent='delay'
+    parts.push(reasons[reason])
+  }else if(tool==='get_rider_location'){
+    const point=run(tool)
+    if(point)parts.push('Latest rider coordinates are '+point.lat.toFixed(5)+', '+point.lng.toFixed(5)+'.')
+    else parts.push(closed?'Live tracking has ended.':assigned?'A fresh rider location is unavailable.':'No rider is assigned yet.')
+  }else if(tool==='get_order_eta')intent='eta'
+  else if(!closed&&!details.paid)parts.push(reasons.PAYMENT_PENDING)
+
+  if(!closed){
+    if(eta===null)parts.push('An arrival estimate is unavailable.')
+    else if(eta<60)parts.push('Estimated arrival is under one minute away.')
+    else parts.push('Estimated arrival in about '+Math.ceil(eta/60)+' min.')
+  }
+  return {order_id:id,status,intent,delay_reason:reason,eta_seconds:eta,mode,
+    selected_tool:tool,tool_calls:calls,answer:parts.join(' ')}
 }
 export async function ops(){
-  const {rows}=await pool.query(`SELECT id,status,rider_id,updated_at,paid FROM orders
-    WHERE status NOT IN ('CANCELLED','DELIVERED') ORDER BY updated_at LIMIT 500`)
-  const fixes=rows.length?await redis.mget(...rows.map(o=>'fix:'+o.rider_id)):[]
-  return {orders:rows.map((o,i)=>({order_id:o.id,status:o.status,
-    delay_reason:classify({...o,location:fixes[i]?JSON.parse(fixes[i]!):null})}))}
+  const {rows}=await pool.query<Omit<Evidence,'offline'> & {id:string}>(`
+    SELECT o.id,o.status,o.paid,o.rider_id,${evidence} FROM orders o
+    WHERE o.status NOT IN ('CANCELLED','DELIVERED') ORDER BY o.updated_at LIMIT 500`)
+  const silent=await offline([...new Set(rows.flatMap(o=>o.rider_id?[o.rider_id]:[]))])
+  return {orders:rows.map(o=>({order_id:o.id,status:o.status,
+    delay_reason:classify({...o,offline:!!o.rider_id&&silent.has(o.rider_id)})}))}
 }

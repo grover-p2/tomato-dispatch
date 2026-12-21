@@ -23,6 +23,14 @@ jobs:
           docker compose -f compose.yaml -f compose.local.yaml up -d --no-deps --wait demo
           node test/local.mjs
           docker compose -f compose.yaml -f compose.local.yaml stop demo
+      - name: Test customer support with a local function-calling provider fixture
+        run: |
+          docker compose run --no-deps -d --name support-provider -v "$PWD/test/provider.mjs:/provider.mjs:ro" api node /provider.mjs
+          docker compose run --no-deps -d --name support-api -p 127.0.0.1:3002:3000 -e OPENAI_BASE_URL=http://support-provider:8080/v1 -e OPENAI_API_KEY="$(openssl rand -hex 16)" api
+          curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3002/ready
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          SUPPORT_API=http://127.0.0.1:3002 node --test test/support.mjs
+          docker stop support-api support-provider
       - name: Boot a second API with evaluation disabled
         run: |
           docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api

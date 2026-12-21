@@ -83,6 +83,7 @@ test('retry empty fleet, revoke silent reservation, reject old and wrong riders'
   docker('exec','-T','redis','redis-cli','DEL','fix:'+a.id)
   assert.equal((await request(claim(a,first),a,{})).code,409)
   const next=await offer(b,o)
+  assert.equal((await api('/support/ask',c,{order_id:o.id,question:'why late?'})).delay_reason,'UNKNOWN')
   assert.equal(sql('SELECT state FROM offers WHERE id='+uuid(first.offer_id)),'EXPIRED')
   await ping(a,near)
   const results=await Promise.all([request(claim(a,first),a,{}),request(claim(b,next),b,{})])

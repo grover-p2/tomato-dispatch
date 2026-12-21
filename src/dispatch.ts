@@ -26,12 +26,13 @@ export async function exhausted(job:DispatchJob){
     [job.order_id,job.lease_id])
 }
 
-async function schedule(c:Client,id:string,offer?:string){
+async function schedule(c:Client,id:string,offer?:string,empty=false){
   // Recheck a pending rider every two seconds without extending the deadline.
   await c.query(`UPDATE dispatch_jobs SET lease_id=NULL,lease_until='-infinity',failures=0,
+    last_empty_at=CASE WHEN $3::boolean THEN clock_timestamp() END,
     due_at=CASE WHEN $2::uuid IS NULL THEN clock_timestamp()+(0.5+random()*0.2)*interval '1 second'
       ELSE least(clock_timestamp()+interval '2 seconds',(SELECT expires_at FROM offers WHERE id=$2))
-      END WHERE order_id=$1`,[id,offer??null])
+      END WHERE order_id=$1`,[id,offer??null,empty])
 }
 
 async function reserve(c:Client,id:string,candidates:string[],origin:Point,radius:number){
@@ -88,7 +89,7 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
       await c.query("UPDATE offers SET state='EXPIRED' WHERE id=$1 AND state='PENDING'",[prev.id])
     }
     const offer=await reserve(c,id,candidates,shop(order),radius)
-    await schedule(c,id,offer)
+    await schedule(c,id,offer,!watching&&candidates.length===0)
   })
 }
 

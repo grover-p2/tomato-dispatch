@@ -133,8 +133,8 @@ await app.register(async api=>{
   api.get<Id>('/orders/:id/track',{schema:{...idSchema,summary:'Customer SSE • latest order snapshot',
     response:{200:{description:'Bearer JWT for the owning customer. Default message events contain id, status, total, paid, rider_id, location, location_status, eta_seconds and eta_source. Reconnect for current state. Delivery and cancellation end the stream.',content:{'text/event-stream':{schema:{type:'string'}}}}}}},
     (req,reply)=>track(reply,req.params.id,req.user))
-  api.post<{Body:{order_id:string,question:string}}>('/support/ask',{schema:{...secure,
-    body:obj({order_id:uuid,question:{...str,maxLength:500}})}},
+  api.post<{Body:{order_id:string,question:string}}>('/support/ask',{schema:{...secure,summary:'Ask about your order, arrival, pickup or delay',
+    body:obj({order_id:uuid,question:{...str,maxLength:500,pattern:'\\S'}})}},
     req=>ask(req.user,req.body.order_id,req.body.question))
   api.get('/ops/delays',{schema:secure},async req=>{
     requireRole(req.user,'ADMIN')

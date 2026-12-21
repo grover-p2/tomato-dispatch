@@ -25,3 +25,21 @@ test('surge expands at 20',()=>{
   assert.equal(surgeRadius(19,5,8),5)
   assert.equal(surgeRadius(20,5,8),8)
 })
+
+import {classify,type Evidence} from '../src/delays.js'
+test('classify only observed conditions at inclusive stage boundaries',()=>{
+  const state:Evidence={status:'READY',rider_id:null,paid:true,age_seconds:0,timed_out:false,empty_search:false,offline:false}
+  const reason=(x:Partial<Evidence>)=>classify({...state,...x})
+  assert.equal(reason({age_seconds:7200}),'UNKNOWN')
+  assert.equal(reason({empty_search:true}),'RIDER_UNAVAILABLE')
+  assert.equal(reason({timed_out:true}),'OFFER_TIMEOUT')
+  assert.equal(reason({status:'PLACED',paid:false}),'PAYMENT_PENDING')
+  assert.equal(reason({status:'CANCELLED',paid:false}),'UNKNOWN')
+  assert.equal(reason({rider_id:'a',offline:true}),'RIDER_OFFLINE')
+  for(const [status,rider_id,age_seconds,expected] of [
+    ['ACCEPTED',null,1200,'RESTAURANT_PREPARATION'],['READY','a',600,'PICKUP_DELAY'],
+    ['PICKED_UP','a',1800,'DELIVERY_DELAY']] as const){
+    assert.equal(reason({status,rider_id,age_seconds:age_seconds-1}),'UNKNOWN')
+    assert.equal(reason({status,rider_id,age_seconds}),expected)
+  }
+})

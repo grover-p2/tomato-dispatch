@@ -29,10 +29,11 @@ local point=cjson.encode({lat=tonumber(ARGV[2]),lng=tonumber(ARGV[3]),at=now,obs
 redis.call('GEOADD',KEYS[1],ARGV[3],ARGV[2],ARGV[1])
 redis.call('ZADD',KEYS[2],now,ARGV[1])
 redis.call('SET',KEYS[3],point,'PX',60000)
+redis.call('SET',KEYS[5],now,'EX',86400)
 redis.call('SET',KEYS[4],math.max(previous or 0,observed),'PX',120000)
 redis.call('PUBLISH',ARGV[4],'r:'..ARGV[1])
 return {1,now}`
-redis.defineCommand('recordPosition',{numberOfKeys:4,lua:write})
+redis.defineCommand('recordPosition',{numberOfKeys:5,lua:write})
 const commands=redis as Redis & {
   recordPosition:(...args:(string|number)[])=>Promise<[number,number]>
 }
@@ -45,7 +46,7 @@ function observedAt(value:LocationInput['timestamp']){
 export async function ping(id:string,p:LocationInput){
   const lng=p.lng??p.lon
   ensure(lng!==undefined,400,'Longitude required')
-  const [outcome,now]=await commands.recordPosition('fleet','seen','fix:'+id,'watermark:'+id,
+  const [outcome,now]=await commands.recordPosition('fleet','seen','fix:'+id,'watermark:'+id,'last-ping:'+id,
     id,p.lat,lng,topic,observedAt(p.timestamp))
   ensure(outcome!==-1,400,'Timestamp too far in the future')
   if(outcome===0)return {ok:true,applied:false}

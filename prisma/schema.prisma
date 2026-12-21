@@ -41,6 +41,7 @@ model Order {
   idem          String
   requestBody   Json?        @map("request_body")
   events        OrderEvent[]
+  history       OrderHistory[]
   createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime     @default(now()) @map("updated_at") @db.Timestamptz(6)
   customer      Actor        @relation("Customer", fields: [customerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -70,6 +71,7 @@ model Offer {
   riderId   String    @map("rider_id") @db.Uuid
   slot      Int
   state     String    @default("PENDING")
+  expiredAt DateTime? @map("expired_at") @db.Timestamptz(6)
   expiresAt DateTime  @default(dbgenerated("clock_timestamp() + interval '30 seconds'")) @map("expires_at") @db.Timestamptz(6)
   order     Order     @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   booking   RiderSlot @relation(fields: [riderId, slot], references: [riderId, slot], onDelete: NoAction, onUpdate: NoAction)
@@ -82,6 +84,7 @@ model DispatchJob {
   orderId    String   @id @map("order_id") @db.Uuid
   dueAt      DateTime @default(now()) @map("due_at") @db.Timestamptz(6)
   leaseId    String?  @map("lease_id") @db.Uuid
+  lastEmptyAt DateTime? @map("last_empty_at") @db.Timestamptz(6)
   failures   Int      @default(0)
   leaseUntil DateTime @default(dbgenerated("'-infinity'::timestamptz")) @map("lease_until") @db.Timestamptz(6)
   order      Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -106,3 +109,13 @@ model OrderEvent {
 
 
 
+
+model OrderHistory {
+  orderId    String   @map("order_id") @db.Uuid
+  event      String
+  occurredAt DateTime @default(dbgenerated("clock_timestamp()")) @map("occurred_at") @db.Timestamptz(6)
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([orderId, event])
+  @@map("order_history")
+}
