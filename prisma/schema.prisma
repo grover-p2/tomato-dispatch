@@ -81,6 +81,8 @@ model Offer {
 model DispatchJob {
   orderId    String   @id @map("order_id") @db.Uuid
   dueAt      DateTime @default(now()) @map("due_at") @db.Timestamptz(6)
+  leaseId    String?  @map("lease_id") @db.Uuid
+  failures   Int      @default(0)
   leaseUntil DateTime @default(dbgenerated("'-infinity'::timestamptz")) @map("lease_until") @db.Timestamptz(6)
   order      Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
@@ -99,3 +101,5 @@ model OrderEvent {
   @@unique([orderId, eventType])
   @@map("order_outbox")
 }
+
+

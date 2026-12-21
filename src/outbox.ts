@@ -17,3 +17,4 @@ export async function relayReady(){
     UPDATE order_outbox e SET processed_at=clock_timestamp()
     FROM batch b WHERE e.id=b.id`)
 }
+

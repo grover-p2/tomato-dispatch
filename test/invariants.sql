@@ -37,3 +37,5 @@ BEGIN
  THEN RAISE EXCEPTION 'Missing deliveries'; END IF;
 END $$;
 SELECT status,count(*) FROM orders GROUP BY status;
+
+

@@ -72,3 +72,5 @@ test('radius filtering, sorted distance, self exclusion, movement and closest di
   assert.equal((await inbox(b))[0]?.order_id,order.id)
   for(const r of [origin,a,c,outside])assert.equal((await inbox(r)).length,0)
 })
+
+

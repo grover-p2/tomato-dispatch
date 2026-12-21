@@ -7,3 +7,4 @@ if(!/^[A-Za-z0-9_-]+$/.test(webhook))throw Error('Use a single-line URL-safe web
 writeFileSync('.env',['JWT_SECRET='+key(),'PG_PASSWORD='+key(),'ENABLE_EVAL='+enabled,
   'WEBHOOK_SECRET='+webhook,'SURGE_RADIUS_KM=8'].join('\n')+'\n',{flag:'wx',mode:0o600})
 console.log('Created .env with evaluation mode '+(enabled?'enabled':'disabled'))
+

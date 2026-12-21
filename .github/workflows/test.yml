@@ -30,6 +30,10 @@ jobs:
         run: |
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           npm run test:orders
+      - name: Dispatch races, capacity, timeout without workers and durable retry
+        run: |
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          SECOND_API=http://127.0.0.1:3001 node --test test/dispatch.mjs
       - name: Cross-instance GPS ordering, radius, validation and real offline cutoff
         run: DISABLED_URL=http://127.0.0.1:3001 node --test --test-concurrency=3 test/http.mjs test/location.mjs test/silence.mjs
       - run: npm run simulate -- 300
@@ -41,3 +45,6 @@ jobs:
           npm run bench:location -- 10000 4
       - if: failure()
         run: docker compose logs --tail 40 api worker migrate
+
+
+

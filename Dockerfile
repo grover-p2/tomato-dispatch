@@ -23,3 +23,4 @@ COPY package.json ./
 USER node
 EXPOSE 3000
 CMD ["node","dist/src/api.js"]
+

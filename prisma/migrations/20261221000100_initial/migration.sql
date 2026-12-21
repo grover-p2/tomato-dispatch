@@ -49,3 +49,4 @@ CREATE TABLE dispatch_jobs(
  lease_until timestamptz NOT NULL DEFAULT '-infinity'
 );
 CREATE INDEX due ON dispatch_jobs(due_at);
+

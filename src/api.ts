@@ -7,7 +7,7 @@ import {ensure,authorize,type Point,type State,type Order} from './domain.js'
 import {create,change,type Create} from './orders.js'
 import {payment,verify,type Event} from './payments.js'
 import {notify,ping,limit,redis,nearest,fix,type LocationInput} from './geo.js'
-import {accept} from './dispatch.js'
+import {accept,inbox} from './dispatch.js'
 import {snapshot,route,track,listen,shutdown} from './tracking.js'
 import {ask,ops} from './support.js'
 
@@ -162,11 +162,10 @@ await app.register(async api=>{
       return {riders:(await nearest(origin,radius,req.params.id)).slice(0,100)}
     })
     riders.get<Id>('/:id/route',{schema:idSchema},req=>route(req.params.id))
-    riders.get<Id>('/:id/offers',{schema:{...idSchema,response:{200:obj({offers:{type:'array',items:obj({offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}})}})}}},async req=>({
-      offers:(await pool.query(`SELECT id offer_id,order_id,expires_at FROM offers
-        WHERE rider_id=$1 AND state='PENDING' AND expires_at>clock_timestamp() ORDER BY expires_at`,
-        [req.params.id])).rows
-    }))
+    riders.get<Id>('/:id/offers',{schema:{...idSchema,
+      response:{200:obj({offers:{type:'array',items:obj({
+        offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}
+      })}})}}},req=>inbox(req.params.id))
     riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/accept',
       {schema:{...secure,response:orderResponse,params:obj({id:uuid,offerId:uuid})}},
       async req=>{

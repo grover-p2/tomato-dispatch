@@ -30,3 +30,4 @@ INSERT INTO order_outbox(order_id,event_type)
   SELECT id,'order.ready' FROM orders WHERE status='READY' AND rider_id IS NULL;
 
 COMMIT;
+

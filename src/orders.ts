@@ -48,10 +48,11 @@ export async function change(u:User,id:string,to:State){
     transition(o,u,to)
     await c.query('UPDATE orders SET status=$2,updated_at=clock_timestamp() WHERE id=$1',[id,to])
     if(to==='CANCELLED'||to==='DELIVERED'){
+      await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
       await c.query(`UPDATE offers SET state=$2 WHERE order_id=$1 AND state IN ('PENDING','ACCEPTED')`,
         [id,to==='DELIVERED'?'COMPLETED':'CANCELLED'])
-      await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
     }
     return getOrder(id,c)
   })
 }
+
