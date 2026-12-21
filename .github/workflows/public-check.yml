@@ -1,0 +1,28 @@
+name: Public HTTPS verification
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/public-check.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      ORIGIN: https://tomato-dispatch-zdzg.onrender.com
+    steps:
+      - name: Verify public routing, Swagger, readiness and authentication
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 80 --retry 14 --retry-all-errors --retry-delay 5 "$ORIGIN/ready" | jq -e '.ok and .checks.postgres and .checks.redis and .checks.worker'
+          curl -fsS "$ORIGIN/health" | jq -e '.ok'
+          curl -fsSL "$ORIGIN/docs" | grep -i swagger >/dev/null
+          curl -fsS "$ORIGIN/openapi.json" | jq -e '
+            .paths["/api/eval/actors"].post and
+            .paths["/api/orders"].post and
+            .paths["/api/orders/{id}/track"].get and
+            .paths["/api/payments/webhook"].post and
+            .paths["/api/support/ask"].post'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$ORIGIN/api/me")" = 401
+          echo "Verified public HTTPS service $ORIGIN"
