@@ -60,7 +60,7 @@ npm run simulate
 npm run simulate -- 300
 ```
 
-Run the two simulator sizes on separate clean stacks for repeatable results. The integration and simulation commands create test data. Use a disposable instance. BASE_URL overrides the default http://127.0.0.1:3000 origin. Never point these scripts at a customer environment. CI uses two workers, a real 30-second timeout and the 300-order variant. It checks persisted invariants with test/invariants.sql. CI also runs test/silence.mjs in parallel and test/recovery.mjs last on a disposable stack. The latter stops both workers, creates a 22-order backlog, restarts them, checks surge bookings and exercises the rate limiter. The 200-order default and 300-order variant both use 100 moving riders and 10 restaurants. Deliveries are accelerated. A passing simulation demonstrates the tested burst and does not measure sustained daily throughput.
+Use a disposable instance. These commands create records, and some race tests deliberately stop workers. BASE_URL selects the HTTP origin. The [CI workflow](.github/workflows/test.yml) runs PostgreSQL 16, Redis 7, two workers and two API processes. See [QA.md](QA.md) for reproducible runs and metric definitions.
 
 ## Evaluation sequence
 
@@ -195,6 +195,10 @@ ETA is remaining seconds. Each leg uses Haversine distance × 1.25 for road deto
 Before assignment the estimate includes the restaurant-to-customer leg, two pickup minutes, and 12 minutes of preparation for PLACED or eight for ACCEPTED. With an assigned rider, READY includes rider to restaurant, pickup time and onward delivery. PICKED_UP removes that restaurant stop. On batched routes the estimate can include intervening stops but the stream exposes only this order's ETA.
 
 Run `node --test test/reconnect.mjs` for the reader. On a fresh disposable Compose stack with evaluation enabled, run `node --test test/tracking.mjs` for the HTTP flow. CI connects to a second API through SECOND_API, supplies ADMIN_TOKEN to verify denial, and runs the real 60-second silence test alongside it.
+
+### Rider rejection
+
+A rider can POST an empty JSON object to `/api/riders/:id/offers/:offerId/reject` using the same bearer token as the inbox. Success returns offer_id, order_id and rejected=true. The transaction cancels only that pending booking, frees its slot and wakes the durable schedule. Rejection leaves the order READY. The worker prefers untried riders. A repeated rejection, acceptance of a rejected offer or a late rejection returns 409 while a different rider cannot address that offer.
 
 ### Dispatch guarantees and recovery
 

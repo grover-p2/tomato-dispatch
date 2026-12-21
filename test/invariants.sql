@@ -1,5 +1,5 @@
 -- Run only on a disposable CI database after the QA suite and both simulations.
-DO $
+DO $audit$
 BEGIN
  IF EXISTS(SELECT FROM qa_load WHERE load NOT BETWEEN 0 AND capacity
     OR slot_load NOT BETWEEN 0 AND 1 OR order_load NOT BETWEEN 0 AND 1)
@@ -50,7 +50,7 @@ BEGIN
  ) THEN RAISE EXCEPTION 'Unmatched payment'; END IF;
  IF (SELECT count(*) FROM orders WHERE status='DELIVERED')<500
  THEN RAISE EXCEPTION 'Missing deliveries'; END IF;
-END $$;
+END $audit$;
 SELECT status,count(*) FROM orders GROUP BY status;
 
 
