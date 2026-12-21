@@ -112,13 +112,13 @@ The Node client and Compose services shared a GitHub Actions runner. One API rec
 
 The unpaced 10,000-request batch drained in 915 ms. That is a short burst, not a sustainable rate. The test excludes public network latency and large populations of active tracking subscribers. The 15-second warm interval does not span the 30-second identity refresh cycle. Capacity for multi-hour mixed traffic remains unmeasured.
 
-At five seconds per rider, required updates/s = online riders / 5. Each accepted fix updates two sorted indexes and two expiring values in one cached Lua script. GEO cleanup removes at most 500 old entries per sweep per worker. Missing TTL keys immediately disqualify stale entries even during a cleanup backlog. SSE listeners are indexed by rider and order. Nearby queries fetch candidate fixes in pipelined groups of 512 and recheck exact distances. Dense searches still scale with candidates in the requested circle, even if only 100 are returned.
+At five seconds per rider, required updates/s = online riders / 5. Each accepted fix updates two sorted indexes and three expiring values in one cached Lua script. GEO cleanup removes at most 500 old entries per sweep per worker. Missing TTL keys immediately disqualify stale entries even during a cleanup backlog. SSE listeners are indexed by rider and order. Nearby queries fetch candidate fixes in pipelined groups of 512 and recheck exact distances. Dense searches still scale with candidates in the requested circle, even if only 100 are returned.
 
 For larger deployments monitor Redis command latency, memory, API CPU, database pool waits during identity refresh, and SSE fan-out. Stagger five-second client timers, add API replicas behind a load balancer and test dense simultaneous dispatch and tracking. This implementation assumes one Redis primary. Partitioning by city or geographic cell requires explicit routing and boundary queries.
 
 ### Order ownership and cancellation
 
-Only a CUSTOMER can create an order. Read access is scoped to the owning customer, owning restaurant, assigned rider and admins. Tracking and support are limited to the customer and admins. All order snapshots include id, status and total. A forbidden actor gets 403. An invalid transition or closed cancellation window gets 409. Unknown status values get 400.
+Only a CUSTOMER can create an order. Read access is scoped to the owning customer, owning restaurant, assigned rider and admins. Tracking and support require the owning customer. All order snapshots include id, status and total. A forbidden actor gets 403. An invalid transition or closed cancellation window gets 409. Unknown status values get 400.
 
 | Current state | Who can advance it | Next state | Who can cancel |
 |---|---|---|---|
@@ -217,7 +217,43 @@ Run [dispatch tests](test/dispatch.mjs) only on a disposable evaluation stack. T
 
 **Batching and ETA.** The planner enumerates legal sequences for up to two orders and uses a greedy fallback above two. The distance model uses a 1.25 route factor at 20 km/h plus two minutes per pickup. Before READY it adds an estimated 12 or 8 minutes. Missing assigned-rider GPS yields null ETA. At 20 or more jobs in one leased batch the worker uses SURGE_RADIUS_KM instead of RADIUS_KM. The default radius is 5 km.
 
-**Support.** A small English multinomial naive Bayes model selects tracking or delay intent. Tools check ownership, load a live snapshot and classify observed milestones. Templates report those facts. No external LLM, traffic claims or inferred kitchen causes. Thresholds are five minutes for restaurant confirmation, twenty for preparation, thirty seconds for assignment, ten minutes for pickup and thirty for transit.
+### Customer support
+
+POST /api/support/ask accepts a customer bearer token and a JSON body with `order_id` and a nonblank `question` of at most 500 characters. In PowerShell, use the same customer and order as the tracking example.
+
+```powershell
+$headers = @{Authorization="Bearer $env:CUSTOMER_TOKEN"}
+$body = @{order_id=$env:ORDER_ID; question="Has my food been picked up?"} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/support/ask" -ContentType "application/json" -Headers $headers -Body $body
+```
+
+**Enabling model calls**
+
+Set OPENAI_API_KEY in the private .env. The default OPENAI_MODEL is gpt-4.1-mini. OPENAI_BASE_URL defaults to https://api.openai.com/v1. Only override it for a trusted Chat Completions endpoint supporting strict tools. Recreate the API with `docker compose up -d --build api`. Compose passes the key only to the API. Never commit credentials or put them in customer requests.
+
+- The API checks ownership before any provider call. Missing credentials return 401. Wrong roles, foreign orders and unknown order IDs return 403 without revealing order existence.
+- The provider receives the question with UUIDs and JWT-shaped strings masked. Other information typed into the question may leave the server. The service does not attach account details, GPS, order records or tool results to the model request.
+- The model chooses one read-only function via Chat Completions tool_calls. Strict schemas accept no arguments. A server-side dispatcher binds every read to the authenticated customer and the requested order, rechecking ownership after inference. The model cannot choose a different order, execute SQL or write a reply. Templates use only tool results.
+- The response includes answer, order_id, status, eta_seconds, delay_reason, intent, selected_tool, tool_calls and mode. With a valid provider call the mode is llm. Missing credentials, a three-second timeout, provider errors, unsupported calls or extra arguments select fallback. The same tools supply the facts in both modes. Free text from the model is discarded.
+- Ask “Where is my order?” for get_rider_location, “When will it arrive?” for get_order_eta, “Has my food been picked up?” for get_order_timeline, “Why is it late?” for classify_delay_reason or “What is my order status?” for get_order_details. Common status, delay and ETA fields are evaluated for every answer.
+- PostgreSQL records milestones during order writes. Older orders are backfilled only from known creation, payment and READY times. GPS and ETA follow the tracking rules above. Support explicitly reports missing GPS, unavailable estimates and unknown delay causes.
+
+**Evidence used by customer support and admin GET /api/ops/delays**
+
+| Reason | Required evidence |
+|---|---|
+| PAYMENT_PENDING | Unpaid PLACED order |
+| RESTAURANT_PREPARATION | ACCEPTED for at least 20 minutes |
+| RIDER_UNAVAILABLE | Unassigned READY order and an empty nearby search within five seconds |
+| OFFER_TIMEOUT | Unassigned READY order with a recorded offer expiration at or after its deadline. Early revocations do not qualify |
+| PICKUP_DELAY | READY for at least ten minutes since assignment |
+| DELIVERY_DELAY | PICKED_UP for at least 30 minutes |
+| RIDER_OFFLINE | Assigned rider with no current fix and a recorded last ping at least 60 seconds old |
+| UNKNOWN | Closed order or insufficient evidence |
+
+A recorded timeout takes priority over a subsequent empty search. Verified offline status takes priority over elapsed pickup or delivery thresholds. The last-ping timestamp expires after 24 hours and contains no coordinates. Missing Redis records alone do not prove an outage or rider inactivity. The service cannot infer traffic, kitchen staffing or a promised delivery deadline from these signals.
+
+[CI tests](test/support.mjs) use a local [provider fixture](test/provider.mjs) with a separate API instance, real PostgreSQL and Redis. They cover access before inference, all five tools, injected arguments, invented text, invalid calls, provider outage and timeout. Run the PowerShell example above with a configured provider and verify mode is llm to check live credentials.
 
 ## Deployment boundaries
 

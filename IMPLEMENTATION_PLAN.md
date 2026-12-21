@@ -12,7 +12,7 @@ Goal — give evaluators a reproducible API, a separate asynchronous worker and 
 | Dispatch 20 | transactional outbox, BullMQ workers, unique order and physical rider slots | competing workers, duplicated accepts, timeout, capacity saturation |
 | Tracking 15 | authenticated SSE snapshots on subscribe, Redis invalidation, refresh on silence | verify status, movement, ETA change, disconnect |
 | Payment 10 | raw bytes, five-minute timestamp window, exact integer amount, event and order uniqueness | changed bytes, stale timestamp, concurrent duplicates |
-| Support 10 | local intent model, scoped read tools and deterministic responses | late and tracking questions, unrelated customer denied |
+| Support 10 | strict LLM function calls, scoped read tools and deterministic fallback | late and tracking questions, unrelated customer denied |
 | Engineering 10 | versioned SQL, Compose, CI, simulator, readiness and shutdown | fresh stack, migration rerun, real HTTP test suite |
 | Bonus | two-order route optimization, surge radius and shared rate limits | feasible stops, demand threshold and 429 response |
 
@@ -62,7 +62,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 | 2 | prisma/schema.prisma, prisma/migrations, src/db.ts | run migration twice, check constraints |
 | 3 | src/api.ts, src/orders.ts, src/auth.ts | actors, roles, payment and idempotency tests |
 | 4 | src/geo.ts, src/dispatch.ts, src/worker.ts | test/dispatch.mjs covers lease loss, expired acceptance without workers, queue duplicates, rider dropout, exhausted attempts and concurrent capacity tests |
-| 5 | src/tracking.ts, src/support.ts | SSE and grounded answers |
+| 5 | src/tracking.ts, src/support.ts, src/support-model.ts, src/delays.ts | SSE and grounded answers |
 | 6 | scripts, Dockerfile, compose.yaml, CI and README | two workers, simulator, image build and walkthrough |
 
 Release gates — run tests against real backing services, keep the evaluation secret separate from JWT signing, disable actor creation on non-evaluation instances, and verify live readiness before handing out a deployment URL. Production onboarding, catalog pricing, provider refunds, TLS and managed backups remain operator responsibilities.

@@ -43,6 +43,12 @@ test('scoped function calls, payment, injection, outages, recorded pickup and ET
     assert.ok(!JSON.stringify(x).includes(other.id))
     assert.equal(x.delay_reason,'PAYMENT_PENDING')
   }
+  if(process.env.SUPPORT_API){
+    const modelChoice=await ask(o,c,'check progress')
+    assert.equal(modelChoice.mode,'llm')
+    assert.equal(modelChoice.selected_tool,'get_order_eta')
+    assert.equal((await ask(o,c,'check progress',200,base)).selected_tool,'get_order_details')
+  }
   await status(other,d,'CANCELLED')
   await ready(c,s,o)
   let delayed
@@ -52,6 +58,10 @@ test('scoped function calls, payment, injection, outages, recorded pickup and ET
     await sleep(150)
   }
   assert.equal(delayed.delay_reason,'RIDER_UNAVAILABLE')
+  if(process.env.ADMIN_TOKEN){
+    const ops=await api('/ops/delays',{token:process.env.ADMIN_TOKEN})
+    assert.equal(ops.orders.find(x=>x.order_id===o.id)?.delay_reason,delayed.delay_reason)
+  }
   await ping(r,near)
   for(let i=0;i<60&&!(await inbox(r)).length;i++)await sleep(100)
   await api(claim(r,(await inbox(r))[0]),r,{})
@@ -61,6 +71,16 @@ test('scoped function calls, payment, injection, outages, recorded pickup and ET
   assert.match(location.answer,/52\.00000, 76\.00000/)
   assert.equal((await ask(o,c,'why is my order late?')).delay_reason,'UNKNOWN')
   assert.match((await ask(o,c,'has my food been picked up?')).answer,/not been confirmed/)
+  if(process.env.SUPPORT_API){
+    execFileSync('docker',['compose','exec','-T','redis','redis-cli','DEL','fix:'+r.id,'last-ping:'+r.id])
+    const missing=await ask(o,c,'where is my order?')
+    assert.equal(missing.mode,'llm')
+    assert.equal(missing.delay_reason,'UNKNOWN')
+    assert.equal(missing.eta_seconds,null)
+    assert.match(missing.answer,/location is unavailable/)
+    assert.doesNotMatch(missing.answer,/52\.00000/)
+    await ping(r,near)
+  }
   await status(o,r,'PICKED_UP')
   const pickup=await ask(o,c,'has my food been picked up?')
   assert.match(pickup.answer,/pickup was recorded at \d{4}-/)

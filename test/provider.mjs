@@ -16,7 +16,7 @@ createServer(async(req,res)=>{
   if(q.includes('timeout'))return
   const name=q.includes('inject')?'get_order_details':q.includes('invalid')?'delete_order':
     q.includes('late')?'classify_delay_reason':q.includes('picked')?'get_order_timeline':
-    q.includes('where')?'get_rider_location':q.includes('arrive')?'get_order_eta':'get_order_details'
+    q.includes('where')?'get_rider_location':(q.includes('arrive')||q==='check progress')?'get_order_eta':'get_order_details'
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'DELIVERED in 999 minutes',
     tool_calls:[{id:'call_1',type:'function',function:{name,arguments:q.includes('inject')?
