@@ -32,6 +32,7 @@ async function open(o,user,expected=200,origin=remote){
     buffer=buffer.slice(i+2)
     if(!line.startsWith('data: '))return line
     const x=JSON.parse(line.slice(6))
+    console.log('Stream update',Date.now(),x.status,x.location_status)
     assert.equal(x.id,o.id)
     assert.equal(x.total,500)
     assert.deepEqual(Object.keys(x).sort(),['eta_seconds','eta_source','id','location','location_status','paid','rider_id','status','total'])
@@ -80,6 +81,7 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
     const moved=await stream.next()
     assert.equal(moved.location.lat,46)
     assert.equal(moved.eta_seconds,621)
+    console.log('Cross-instance GPS ms',Date.now()-sent)
     assert.ok(Date.now()-sent<2500)
   }finally{await stream.close()}
   await status(o,a,'PICKED_UP')

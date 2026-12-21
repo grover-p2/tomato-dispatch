@@ -27,6 +27,12 @@ jobs:
         run: |
           docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3001/ready
+      - name: Verify Redis subscribers and remote tracking
+        run: |
+          docker compose exec -T redis redis-cli PUBSUB NUMSUB tomato:updates
+          docker compose exec -T api sh -c 'grep -nE "messageBuffer|listenerCount|message\x22" node_modules/ioredis/built/DataHandler.js || true'
+          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
+          SECOND_API=http://127.0.0.1:3001 node --test test/tracking.mjs
       - name: Test JWTs, ownership, disabled mode and exact actor counts
         run: |
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
@@ -40,10 +46,7 @@ jobs:
           export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
           SECOND_API=http://127.0.0.1:3001 node --test test/dispatch.mjs
       - name: Cross-instance GPS ordering, radius, validation and real offline cutoff
-        run: |
-          export ADMIN_TOKEN="$(docker compose exec -T api node dist/src/admin.js)"
-          export SECOND_API=http://127.0.0.1:3001
-          DISABLED_URL=$SECOND_API node --test --test-concurrency=4 test/http.mjs test/location.mjs test/silence.mjs test/tracking.mjs
+        run: DISABLED_URL=http://127.0.0.1:3001 node --test --test-concurrency=3 test/http.mjs test/location.mjs test/silence.mjs
       - run: npm run simulate -- 300
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
       - run: node test/recovery.mjs
