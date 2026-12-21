@@ -18,6 +18,11 @@ jobs:
       - run: docker compose run --rm --no-deps migrate
       - name: Verify Prisma migration status
         run: docker compose run --rm --no-deps migrate npx --no-install prisma migrate status
+      - name: Run local dashboard delivery against the stack
+        run: |
+          docker compose -f compose.yaml -f compose.local.yaml up -d --no-deps --wait demo
+          node test/local.mjs
+          docker compose -f compose.yaml -f compose.local.yaml stop demo
       - name: Boot a second API with evaluation disabled
         run: |
           docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api

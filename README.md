@@ -4,6 +4,15 @@ Fastify and TypeScript delivery API with a separate BullMQ worker. PostgreSQL ow
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [SQL schema](prisma/migrations/20261221000100_initial/migration.sql) · [HTTP tests](test/http.mjs) · [CI](.github/workflows/test.yml)
 
+## Try a local delivery on Windows
+
+1. Install Docker Desktop with Linux containers. Extract the repository ZIP into a writable folder.
+2. Double-click **Start-Tomato.cmd**. First launch builds images, creates a private .env if missing, migrates PostgreSQL and starts two workers. No host Node installation is required.
+3. Open [Local dispatch](http://127.0.0.1:3100) and click **Run delivery**. Expect a single order, one payment, a nearby rider offer and DELIVERED. Each run adds real local test records. The demo signs webhooks on the server.
+4. Inspect the [API](http://127.0.0.1:3000/docs) or run `docker compose logs -f worker api` from this folder. **Stop-Tomato.cmd** stops the stack and keeps the database volumes. Keep .env for the next run.
+
+This launcher enables test actor creation and binds both HTTP ports to loopback. Use only on a private development machine. The dashboard is excluded from the default Compose stack. To use it on macOS or Linux, generate .env as below and run `docker compose -f compose.yaml -f compose.local.yaml up -d --build --scale worker=2 --wait`.
+
 ## Start an evaluation instance
 
 Use Node 24 and Docker Compose v2. Run from this directory.
@@ -152,11 +161,22 @@ curl -N -H "Authorization: Bearer TOKEN" http://localhost:3000/api/orders/ORDER_
 
 SSE sends a full JSON snapshot in each data frame. Use fetch streaming for browser clients that need an Authorization header. The customer and admin can subscribe. A subscriber gets current state on connect, invalidations on rider and order changes, and periodic refresh for missed events. Reconnect for latest state. No historical replay. Disable proxy buffering and use a read timeout over 30 seconds.
 
+### Dispatch guarantees and recovery
+
+The lock order is order → schedule → existing offer → free slot, skipping unnecessary locks. The relay takes short schedule locks in a separate transaction. A job carries a fresh lease UUID. After locking the order the worker validates the UUID under a schedule lock. Once another publication replaces it or the transaction clears it, duplicate jobs cannot change the booking.
+
+- Every PENDING or ACCEPTED booking owns a real numbered slot. The composite foreign key and partial unique index prevent sharing it. Load must be below capacity to reserve and can equal capacity afterward. Delivery and cancellation transition the same row out of the live index. There is no counter to decrement twice.
+- Acceptance updates the booking and order and deletes the schedule atomically. A deferred [consistency check](prisma/migrations/20261221000300_dispatch_guards/migration.sql) verifies their final state. The database compares the deadline at the acceptance write after acquiring locks. A delayed cleanup cannot extend it.
+- Pending riders are checked every two seconds or at the deadline, whichever comes first. Lost presence revokes a pending reservation. A rider already assigned stays responsible and missing GPS is surfaced to operations. Redis and SQL do not share a transaction, so a rider can disappear immediately after a presence check.
+- BullMQ retries three times including the initial attempt. After exhaustion, PostgreSQL reschedules with exponential backoff capped at 30 seconds. If publishing or recording the failure crashes, another worker can reclaim the schedule after five seconds. Alert on sustained failures and old due jobs.
+
+Run [dispatch tests](test/dispatch.mjs) only on a disposable evaluation stack. They stop workers and inject an order-specific SQL error. With Node 24 and the stack running, in PowerShell use `$env:ADMIN_TOKEN = docker compose exec -T api node dist/src/admin.js` then `node --test test/dispatch.mjs`. CI also sets SECOND_API to race two independent API processes.
+
 ### Walkthrough
 
 **Two riders race.** All order changes lock the same order first. The worker locks an unoccupied rider slot with SKIP LOCKED. Partial unique indexes enforce one live offer per order and slot. An acceptance converts the existing reservation to ACCEPTED. A second request sees a rider already assigned or a closed offer. Cancellation and delivery release the booking in the same transaction.
 
-**A rider accepts late.** PostgreSQL checks the deadline against clock_timestamp() when updating the offer. A late request returns 409 even before the worker processes the timeout. The next attempt gives untried riders priority by distance, then rotates old candidates. If every rider is full, the job waits 600 ms before retry. A five-second database lease recovers interrupted Redis publication. Redis data loss requires fresh pings. Assigned orders remain assigned when a rider goes offline.
+**A rider accepts late.** PostgreSQL checks the deadline against clock_timestamp() when updating the offer. A late request returns 409 even before the worker processes the timeout. The next attempt gives untried riders priority by distance, then rotates old candidates. If every rider is full, the job waits 500–700 ms before retry. A five-second database lease recovers interrupted Redis publication. Redis data loss requires fresh pings. Assigned orders remain assigned when a rider goes offline.
 
 **Location traffic.** A Lua script updates coordinates, a last-seen index, the TTL key and a notification atomically. Redis GEO narrows the candidate set and returns distance order. Expired keys immediately exclude silent riders, and a periodic sweep removes stale index entries. At 100 riders the average is 20 writes per second. No SQL write is needed per ping.
 

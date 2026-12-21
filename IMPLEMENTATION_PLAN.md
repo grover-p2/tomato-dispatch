@@ -44,7 +44,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 - PLACED → ACCEPTED → READY by restaurant. READY → PICKED_UP → DELIVERED by assigned rider. Admins can cancel before pickup and cannot advance orders. Customer cancels while PLACED, restaurant through ACCEPTED, admin through READY. Both terminal states are final.
 - offers(id, order_id, rider_id, slot, state, expires_at). PENDING → ACCEPTED → COMPLETED, PENDING → EXPIRED or CANCELLED, ACCEPTED → CANCELLED on admin cancellation. Partial unique indexes enforce one live booking per order and per rider slot. Delivered bookings release the slot.
 - Rider availability is derived. No recent heartbeat means OFFLINE. Online with unused slots means AVAILABLE. Every slot reserved or occupied means FULL. Offline assigned riders keep their load and trigger an ops flag.
-- dispatch_jobs(order_id primary key, due_at, lease_until). PostgreSQL atomically records order.ready in order_outbox on the READY transition. The worker materializes a schedule for eligible orders and marks the event processed in one statement. Only workers lease due rows and enqueue BullMQ jobs. Worker reschedules at expiry or shortly after no match. Acceptance or cancellation removes the schedule.
+- dispatch_jobs(order_id primary key, due_at, lease_until, lease_id, failures). PostgreSQL atomically records order.ready in order_outbox on the READY transition. The worker materializes a schedule for eligible orders and marks the event processed in one statement. Only workers lease due rows and enqueue BullMQ jobs. Worker rechecks pending presence every two seconds or at expiry, and retries unmatched orders after 500–700 ms. A fresh UUID fences each publication. Exhausted jobs return to the schedule with capped backoff. Acceptance or cancellation removes the schedule.
 
 ## Failure and concurrency review
 
@@ -61,7 +61,7 @@ Bearer JWT on protected calls. GET /api/me reports the actor and initial coordin
 | 1 | package, tsconfig, src/domain.ts, test/domain | build and pure state/ETA/route tests |
 | 2 | prisma/schema.prisma, prisma/migrations, src/db.ts | run migration twice, check constraints |
 | 3 | src/api.ts, src/orders.ts, src/auth.ts | actors, roles, payment and idempotency tests |
-| 4 | src/geo.ts, src/dispatch.ts, src/worker.ts | nearest, expiry, duplicate delivery and capacity tests |
+| 4 | src/geo.ts, src/dispatch.ts, src/worker.ts | test/dispatch.mjs covers lease loss, expired acceptance without workers, queue duplicates, rider dropout, exhausted attempts and concurrent capacity tests |
 | 5 | src/tracking.ts, src/support.ts | SSE and grounded answers |
 | 6 | scripts, Dockerfile, compose.yaml, CI and README | two workers, simulator, image build and walkthrough |
 
