@@ -17,7 +17,17 @@ async function seed(lat,capacity=1){
 test('docs, role checks, idempotency and payments',async()=>{
   assert.equal((await fetch(base+'/docs')).status,200)
   const spec=await (await fetch(base+'/openapi.json')).json()
-  assert.ok(spec.paths['/api/orders/{id}/track'])
+  for(const [method,path] of [
+    ['post','eval/actors'],['post','orders'],['post','orders/{id}/status'],
+    ['get','orders/{id}'],['get','orders/{id}/track'],['post','payments/webhook'],
+    ['post','riders/{id}/location'],['get','riders/{id}/offers'],
+    ['post','riders/{id}/offers/{offerId}/accept'],['post','support/ask']
+  ]){
+    const operation=spec.paths['/api/'+path]?.[method]
+    assert.ok(operation,path)
+    if(!['eval/actors','payments/webhook'].includes(path))
+      assert.deepEqual(operation.security,[{jwt:[]}],path)
+  }
   const {customers:[c,d],restaurants:[s],riders:[a,b]}=await seed(27)
   assert.equal((await request('/orders',null,{})).code,401)
   assert.equal((await request('/orders',c,{})).code,400)
@@ -48,6 +58,7 @@ test('parallel assignment, SSE, tool grounding and capacity release',async()=>{
   await Promise.all(Array.from({length:3},()=>ready(c,s)))
   const offers=await waitFor(r,2)
   assert.equal(offers.length,2)
+  for(const item of offers)assert.deepEqual(Object.keys(item).sort(),['offer_id','order_id'])
   const [first,second]=offers
   const results=await Promise.all(Array.from({length:20},()=>request(claim(r,first),r,{})))
   assert.equal(results.filter(x=>x.code===200).length,1)

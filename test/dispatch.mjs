@@ -119,7 +119,9 @@ test('duplicate queue messages, abandoned lease and acceptance with the timeout 
     docker('stop','-t','5','worker')
     const old=uuid(f.offer_id)
     // The request starts before expiry. Force its UPDATE to run after the deadline.
-    await sleep(Math.max(0,Date.parse(f.expires_at)-Date.now()-3000))
+    const remaining=Number(sql('SELECT extract(epoch FROM expires_at-clock_timestamp())*1000 FROM offers WHERE id='+old))
+    assert.ok(remaining>3000)
+    await sleep(remaining-3000)
     await ping(a,near)
     await ping(b,{...near,lat:41.01})
     const locker=promisify(execFile)('docker',['compose','exec','-T','postgres','psql',

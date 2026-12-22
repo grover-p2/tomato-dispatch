@@ -120,7 +120,7 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
 export async function inbox(rider:string){
   if(!await fix(rider))return {offers:[]}
   const {rows}=await pool.query(`
-    SELECT f.id offer_id,f.order_id,f.expires_at FROM offers f JOIN orders o ON o.id=f.order_id
+    SELECT f.id offer_id,f.order_id FROM offers f JOIN orders o ON o.id=f.order_id
     WHERE f.rider_id=$1 AND f.state='PENDING' AND f.expires_at>clock_timestamp()
       AND o.status='READY' AND o.rider_id IS NULL AND o.paid ORDER BY f.expires_at,f.id`,[rider])
   return {offers:rows}

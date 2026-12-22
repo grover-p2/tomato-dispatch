@@ -178,7 +178,7 @@ await app.register(async api=>{
     riders.get<Id>('/:id/route',{schema:idSchema},req=>route(req.params.id))
     riders.get<Id>('/:id/offers',{schema:{...idSchema,
       response:{200:obj({offers:{type:'array',items:obj({
-        offer_id:uuid,order_id:uuid,expires_at:{type:'string',format:'date-time'}
+        offer_id:uuid,order_id:uuid
       })}})}}},req=>inbox(req.params.id))
     riders.post<{Params:{id:string,offerId:string}}>('/:id/offers/:offerId/reject',
       {schema:{...secure,summary:'Decline a pending offer and request redispatch',params:obj({id:uuid,offerId:uuid})}},
