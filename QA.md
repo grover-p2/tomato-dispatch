@@ -37,6 +37,38 @@ docker compose down --remove-orphans
 
 The final command preserves the project volumes. Use a fresh project for another run. Test-only audit triggers must be installed once before any offers. Keep the same shell for all commands. The workflow also exercises the dashboard and support provider fixture. To run only the simulator against an existing isolated evaluation instance with no SQL access, omit QA_DB. It then reports client observations only. The webhook secret in the sender environment must match that instance.
 
+## Free-tier recovery checks
+
+The [isolated CI drill](test/idle.mjs) runs before other orders exist. It requires a GitHub Actions run-specific Compose project and a loopback URL. It clears that project's Redis database. Never point this drill at shared resources. The manual commands above skip this destructive drill.
+
+1. A statement trigger counts relay scans for two idle workers over 9.1 seconds. Expect four to six combined scans. Readiness checks, GPS updates and other SQL are outside this count.
+2. Submit an order and measure the time through first offer, including payment. Hold a second order's retry one minute into the future. Delivery should wake that order within 2.2 seconds.
+3. Commit READY without the API signal and verify automatic discovery. Stop both workers, stage a leased job, clear Redis and confirm the accepted assignment survives without exposing stale GPS.
+4. Complete the accepted trip, send a fresh ping and restart both workers. Verify exactly one replacement booking from the surviving SQL schedule.
+
+The Docker test logs schema-only startup timings for a new database and a repeat start. These measurements do not establish full public cold-start latency.
+
+## Relay experiment, 22 December 2026
+
+Three GitHub-hosted runs used disposable PostgreSQL and Redis containers. The simulator starts polling during preparation. It holds each accepted batch for at least 5.1 seconds, deliberately rejects four offers and ignores one for the 200- and 300-order workloads. The 1,000-order workloads omit the intentional timeout. The clock for first offer starts at READY in the database.
+
+[Original polling](https://github.com/grover-p2/tomato-dispatch/actions/runs/51104643025) · [Immediate signals](https://github.com/grover-p2/tomato-dispatch/actions/runs/51112277769) · [Bounded bursts](https://github.com/grover-p2/tomato-dispatch/actions/runs/51114467897)
+
+First-offer p95 in seconds, followed by counts for the selected version. The bounded burst version was selected.
+
+| Orders / riders | Original | Immediate | Bounded | Delivered | Route withdrawals | Other errors |
+|---|---:|---:|---:|---:|---:|---:|
+| 200 / 100 | 1.30 | 1.09 | 1.53 | 200 | 10 | 0 |
+| 300 / 100 | 4.13 | 3.99 | 3.42 | 300 | 11 | 0 |
+| 1000 / 100 | 12.34 | 15.05 | 17.87 | 1000 | 29 | 0 |
+| 1000 / 500 | 1.34 | 2.58 | 1.47 | 1000 | 13 | 0 |
+
+Each column represents a single run. Shared runner variability, GPS timing and available rider capacity affect the tail. The numbers do not establish a production SLA. Each withdrawal was an HTTP 409 included in the error rate. A withdrawn order returned to dispatch. The database audit found zero duplicate assignments and zero capacity violations across all four selected workloads.
+
+I selected the 50 ms window for partially filled batches because the brief emphasizes the 300-order burst and because it bounds rescan frequency under frequent releases. The 200-order and oversubscribed 1,000-order workloads had slower first-offer tails than both alternatives. With 100 two-slot riders, 383 of 1,000 orders waited over five seconds and none over 30 seconds. For further improvement, measure the portion of READY time with no eligible free slots in each region.
+
+In the selected run, two idle workers performed four relay scans in 9.1 seconds. One idle placement through first offer took 128 ms including payment. Releasing a slot to the next offer took 84 ms. A deliberately missing signal recovered in 3,645 ms. The schema phase took 812 ms on initial migration and 18 ms with matching migration history. These are individual samples from the CI log, not percentile estimates.
+
 ## Failure scenarios
 
 | Test | Evidence |

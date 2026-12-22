@@ -106,7 +106,7 @@ The HTTP process commits READY with the order event. Only the worker publishes a
 | OPENAI_API_KEY | Optional. Leave unset for deterministic support |
 | PUBLIC_SMOKE_ON_DEPLOY | Enables one external HTTPS check per Git revision with a seven-day Redis marker |
 
-The default Docker target uses a non-root process and Tini. [The supervisor](scripts/boot.mjs) validates required variables, waits for Prisma migrate deploy and starts independent API and worker processes. A failed migration aborts startup. An unexpected process exit stops its sibling so the platform can restart both. The Compose alternative uses a one-shot migration container and separate runtime images. Use a shared PostgreSQL instance and Redis primary across replicas.
+The default Docker target uses a non-root process and Tini. [The supervisor](scripts/boot.mjs) validates required variables, checks migration history against the image and starts independent API and worker processes. On a repeat start, each migration directory must match a completed Prisma row by name and file checksum, with no extra rows. A missing, changed, rolled-back or unreadable history invokes Prisma migrate deploy. This check does not detect manual schema edits. A failed migration aborts startup. An unexpected process exit stops its sibling so the platform can restart both. The Compose alternative uses a one-shot migration container and separate runtime images. Use a shared PostgreSQL instance and Redis primary across replicas.
 
 - GET /health checks HTTP liveness. GET /ready returns 200 only after schema access, Redis PING, the tracking subscriber and a recent worker heartbeat succeed. Route public traffic using /ready. Workers expose an internal-only readiness probe on port 9091.
 - SIGTERM or SIGINT stops intake, closes SSE, drains HTTP and active BullMQ jobs, then closes Redis and PostgreSQL. Each process has 25 seconds before forced exit. The combined supervisor allows 28 seconds and Compose allows 35. Unfinished jobs recover through leases.
@@ -196,6 +196,18 @@ The [controlled CI run](https://github.com/grover-p2/tomato-dispatch/actions/run
 | 300 | 300 | 37.30 s | 138 / 8,482 / 8,973 ms | 61.59 ms | 0 / 4,872 |
 
 Both runs had zero duplicate assignments and zero observed capacity violations. With only 200 slots, the larger burst waits for capacity to return. Run load tests on a disposable isolated stack as described in [QA.md](QA.md). Use the single-order smoke check on the public host.
+
+## Operating within free hosting limits
+
+See the [three-version dispatch comparison](QA.md#relay-experiment-22-december-2026) for measured results and limitations. In an active partial batch, signals are grouped for up to 50 ms from the last scan start. An idle worker can wake immediately.
+
+The service keeps its existing web process, worker, database and Redis instance. No scheduled keep-alive requests are required. Render can still take time to start a sleeping container. The schema startup log measures the database check or migration only. It excludes platform startup, pulling the image and waiting for a healthy process.
+
+- The API publishes a short Redis signal after committing READY or freeing a reservation. The worker wakes, reads the durable PostgreSQL records and sends work to BullMQ. Signals carry no order data. Losing one does not lose the order.
+- With no pending work each worker executes one database check about every four seconds. The former idle loop issued two queries per second. This reduces the nominal idle relay query count by 87.5%. Active work retains quick checks for retry deadlines. Concurrent readiness requests share an in-flight check without retaining a positive result.
+- A release can promote up to eight waiting orders per worker pass that recently saw a full fleet. A fresh nearest-rider search, route checks, row locks and SQL slot constraints still apply. The next scheduled retry covers lost signals and geographically unrelated releases.
+- If Redis is cleared, PostgreSQL retains accepted assignments, schedules and unprocessed READY events. Missing GPS hides the rider and ETA until another ping. A worker can republish lost queue jobs after their five-second lease expires. Redis rate-limit counters and GPS history are volatile.
+- Fewer SQL queries reduce work and transfer. They do **not** directly reduce Neon compute hours when the service stays awake. Both the recovery query and Render's readiness probe contact PostgreSQL. Let the web instance sleep when idle. Check current quota consumption before any extended load test. Use a disposable local or CI stack for fleet testing.
 
 ## Dispatch operations
 
@@ -525,6 +537,7 @@ This log distinguishes development assistance from the optional model in the run
 | 21 Dec 2026 | Generated a simulation, support function adapter, fallback and experiments for rate limits, batching and surge | Controlled provider responses, ownership tests, fault injection, two moving fleets and experiments with flags enabled and disabled |
 | 22 Dec 2026 | Reviewed earlier generated code for incorrect assumptions about payment responses, cancelled access, GPS expiry, publication delays, slot changes and tracking | Reproduced failures on disposable services, corrected a test fixture that reused a GPS watermark and reran the [full suite](https://github.com/grover-p2/tomato-dispatch/actions/runs/51083912131) |
 | 22 Dec 2026 | Prepared the submission checklist, architecture, audit report and walkthrough | Compared the brief with endpoint schemas, migration SQL, CI logs and deployment status. Added an automated [repository history check](.github/workflows/history.yml) |
+| 22 Dec 2026 | Designed post-commit wake-ups, migration verification and recovery tests | Exercised cold and repeat Docker startup, counted idle relay scans, tested notification loss and a disposable Redis reset |
 
 No model decides who may read an order, whether a payment is valid, which rider receives an offer or whether a slot is free. The optional runtime model selects a zero-argument tool. Server code checks ownership and renders information from stored facts. CI exercises an OpenAI-compatible test fixture and fallback. It does not establish live provider performance.
 

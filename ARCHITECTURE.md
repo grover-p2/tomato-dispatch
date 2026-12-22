@@ -11,6 +11,8 @@ flowchart TB
   API -->|"Orders, payments, reservations"| SQL[("PostgreSQL")]
   API -->|"GPS and request budgets"| Geo[("Redis GEO and expiring keys")]
   SQL -->|"READY outbox and due schedules"| Relay["Worker relay"]
+  API -->|"After commit"| Wake["Redis dispatch channel"]
+  Wake -->|"Wake on READY or released capacity"| Relay
   Relay -->|"Offer jobs"| Queue["BullMQ on Redis"]
   Queue --> Consumer["Dispatch processor"]
   Consumer -->|"Find online riders"| Geo
@@ -23,7 +25,7 @@ flowchart TB
   Gateway -->|"Owner-only snapshot"| Client
 ```
 
-[API entry point](src/api.ts) and [worker entry point](src/worker.ts) share modules. The gateway lives in the API. The relay and processor live in the worker. Redis GEO, Pub/Sub, budgets and BullMQ use one Redis primary. Compose can scale the worker independently. The hosted [supervisor](scripts/boot.mjs) runs migrations first, then starts two child processes in one web service.
+[API entry point](src/api.ts) and [worker entry point](src/worker.ts) share modules. The gateway lives in the API. The relay and processor live in the worker. Redis GEO, Pub/Sub, budgets and BullMQ use one Redis primary. Compose can scale the worker independently. The hosted [supervisor](scripts/boot.mjs) verifies completed migrations, runs Prisma when needed, then starts two child processes in one web service.
 
 ## Data model
 
@@ -68,6 +70,20 @@ erDiagram
 | Every eligible rider is full | Keep READY durable. Retry in roughly 500–700 ms rather than assigning beyond capacity. A locked rider can be skipped during contention. |
 | Redis restarts | A fresh ping restores availability. An accepted order stays assigned because losing GPS does not establish that the food was returned. Operations must investigate prolonged silence. |
 | A subscriber misses a message | Full snapshots on connect and periodic refresh repair missed invalidations. Reconnection does not replay every intermediate position. |
+
+### Idle work and recovery
+
+The [signal handler](src/signals.ts) latches arrivals while the relay is busy and combines multiple notifications into one pass. A capacity hint survives simultaneous READY signals. Notifications can accelerate a scan but cannot create a booking. The [relay](src/outbox.ts) acknowledges outbox records and detects work in one SQL statement. Newly scheduled rows are invisible to that statement's original snapshot, so selecting an outbox batch also triggers the lease step.
+
+An idle relay waits up to four seconds for a hint. It rechecks on startup and Redis reconnect. With active jobs it checks for due work at roughly 100 ms intervals, draining full batches faster. Partial batches group new signals for up to 50 ms from the scan start to limit repeated SQL scans during release bursts. The SQL fallback bounds notification loss while the worker and its dependencies are running. No in-process timer can wake a suspended host.
+
+### Alternatives considered
+
+| Option | Trade-off |
+|---|---|
+| PostgreSQL LISTEN/NOTIFY | Can send transactional notifications but needs a stable session and recovery scans after disconnects. The current Redis subscriber works with transaction-pooled database connections. |
+| Sleeping until the next scheduled deadline | Could reduce active polling under light load. It needs a cross-worker wake-up when another worker advances a deadline. Measure schedule lateness before increasing intervals. |
+| Regional queues for capacity releases | Would reduce unnecessary searches in unrelated regions. Cross-boundary trips and surge radii need overlap. The current bounded promotion keeps one citywide queue. |
 
 ## Live tracking and support
 
