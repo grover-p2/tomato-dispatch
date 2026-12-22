@@ -4,6 +4,52 @@ Fastify and TypeScript delivery API with a separate BullMQ worker. PostgreSQL ow
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [SQL schema](prisma/migrations/20261221000100_initial/migration.sql) · [HTTP tests](test/http.mjs) · [CI](.github/workflows/test.yml)
 
+## Start here
+
+[Live API](https://tomato-dispatch-zdzg.onrender.com/) · [Swagger UI](https://tomato-dispatch-zdzg.onrender.com/docs) · [Architecture and data model](ARCHITECTURE.md) · [Audit and benchmarks](AUDIT.md) · [Walkthrough](WALKTHROUGH.md) · [AI usage log](#ai-usage-log)
+
+This is an API submission. The public root redirects to Swagger. A sleeping instance may need up to two minutes to start. Check [readiness](https://tomato-dispatch-zdzg.onrender.com/ready) for `ok`, `postgres`, `redis` and `worker` before testing. Use synthetic data only. No GitHub or Render login is required.
+
+### Test logins
+
+Generate fresh test identities in Swagger with **POST /api/eval/actors → Try it out**. Paste this JSON and choose **Execute**.
+
+```json
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 2,
+  "near": { "lat": 28.61, "lng": 77.21 },
+  "rider_capacity": 2
+}
+```
+
+The response contains individual IDs and 24-hour JWTs. In Swagger's **Authorize** dialog paste just the token. In curl use `Authorization: Bearer TOKEN`. Confirm the role using `GET /api/me`. Switch tokens between roles. Never commit tokens or share a screenshot containing them.
+
+| Test identity | Action |
+|---|---|
+| customers[0] | Place and read an order, subscribe to tracking or ask about it |
+| customers[1] | Confirm a different customer receives 403 for the first order |
+| restaurants[0] | Advance a paid order to ACCEPTED and then READY |
+| riders[0] and riders[1] | Send their own first GPS pings, check offers and let the winner accept, pick up and deliver |
+| ADMIN | Local only for this walkthrough. Run `docker compose exec -T api node dist/src/admin.js` against a disposable local stack. No public admin account is distributed. |
+
+For the complete signed payment and SSE sequence use the [curl walkthrough](#complete-curl-walkthrough). The mock sender must use the evaluator's signing value. No shared test passwords are needed.
+
+### Feature status
+
+| Area | Implementation and verification |
+|---|---|
+| M1 · Roles, validation, API | Implemented. Four JWT roles, owner checks, JSON errors, OpenAPI and disabled-evaluation tests |
+| M2 · Orders | Implemented. Lifecycle and cancellation matrix, 50 simultaneous creates with one key |
+| M3 · GPS | Implemented. Timestamp ordering, Redis GEO, stale expiry and return to service |
+| M4 · Dispatch | Implemented. Transactional outbox, BullMQ retries, 30-second deadlines and SQL slot constraints |
+| M5 · Tracking | Implemented. Customer SSE, reconnect, location freshness and distance-based ETA. No traffic or road routing |
+| M6 · Payments | Implemented for the mock provider. Raw-body signature, time window, unique event ID and replay acknowledgement |
+| M7 · Support | Implemented. Five customer-scoped tools and evidence-based delay categories. LLM selection requires private provider configuration. Fallback works without a key |
+| G1 and G2 | Tested in CI with PostgreSQL and Redis containers, two workers and both 100-rider workloads |
+| Bonus | Redis rate limits, geographic batching and surge radius expansion enabled by default. Tested with flags on and off |
+
 ## Evaluation URLs
 
 | Surface | Public address |
@@ -18,7 +64,7 @@ export PUBLIC_URL=https://tomato-dispatch-zdzg.onrender.com
 curl -fsS --retry 12 --retry-all-errors --retry-delay 5 "$PUBLIC_URL/ready"
 ```
 
-The public HTTPS smoke test on 21 December 2026 passed on revision `c8a211c`. It verified docs, ownership, payment and replay handling, dispatch, live tracking, support and delivery. [Run the independent HTTPS check](https://github.com/grover-p2/tomato-dispatch/actions/workflows/public-check.yml) to verify current reachability.
+The [public smoke script](scripts/smoke-public.mjs) checks documentation, ownership, payment replay, dispatch, live tracking, support and delivery. [Run the independent HTTPS check](https://github.com/grover-p2/tomato-dispatch/actions/workflows/public-check.yml) to verify current reachability.
 
 A cold start can take a minute. Wait for all dependency checks to pass. The evaluation service uses Neon PostgreSQL 16 in Singapore. The former Render database expiry no longer applies. Use synthetic data only. The [curl walkthrough](#complete-curl-walkthrough) runs an entire order, and [QA.md](QA.md) explains the isolated stress tests.
 
@@ -272,7 +318,7 @@ The Node client and Compose services shared a GitHub Actions runner. One API rec
 | 5,000 | 1,000 | 4.39 ms | 0.65 ms | 1.56 ms | 3.71 ms | 4.66 ms |
 | 10,000 | 2,000 | 9.65 ms | 0.79 ms | 2.66 ms | 5.11 ms | 6.34 ms |
 
-The unpaced 10,000-request batch drained in 915 ms. That is a short burst, not a sustainable rate. The test excludes public network latency and large populations of active tracking subscribers. The 15-second warm interval does not span the 30-second identity refresh cycle. Capacity for multi-hour mixed traffic remains unmeasured.
+The unpaced 10,000-request batch drained in 915 ms. The paced test is the more useful measure of sustained throughput. The test excludes public network latency and large populations of active tracking subscribers. The 15-second warm interval does not span the 30-second identity refresh cycle. Capacity for multi-hour mixed traffic remains unmeasured.
 
 At five seconds per rider, required updates/s = online riders / 5. Each accepted fix updates two sorted indexes and three expiring values in one cached Lua script. GEO cleanup removes at most 500 old entries per sweep per worker. Missing TTL keys immediately disqualify stale entries even during a cleanup backlog. SSE listeners are indexed by rider and order. Nearby queries fetch candidate fixes in pipelined groups of 512 and recheck exact distances. Dense searches still scale with candidates in the requested circle, even if only 100 are returned.
 
@@ -460,6 +506,19 @@ The worker groups paid, unassigned READY orders without a pending offer into 0.0
 A cell expands only when demand is at least SURGE_MIN_DEMAND (4), strictly exceeds supply, and is at least SURGE_DEMAND_RATIO (1.5) times supply. Zero supply still requires the demand floor. SURGE_RADIUS_KM (8) bounds the expanded search. Each order still searches from its own restaurant, nearest first among available untried candidates, then retries the oldest attempts. There is no price change or rider score boost. Cell boundaries and centroid supply are approximations. Slot eligibility and route checks are revalidated in the transaction.
 
 See [controlled comparisons](QA.md#bonus-comparisons) for the experiment design.
+
+## AI usage log
+
+This log distinguishes development assistance from the optional model in the running API. ChatGPT and Codex assisted extensively with planning, code generation, tests, deployment, review and documentation.
+
+| Date (IST) | Assistance | How the result was checked |
+|---|---|---|
+| 21 Dec 2026 | Mapped the brief to modules, replaced an initial SQLite prototype with TypeScript, Fastify, PostgreSQL, Redis and BullMQ, and generated handlers and migrations | Type checks, integration tests, direct database invariants and an end-to-end public delivery |
+| 21 Dec 2026 | Generated a simulation, support function adapter, fallback and experiments for rate limits, batching and surge | Controlled provider responses, ownership tests, fault injection, two moving fleets and experiments with flags enabled and disabled |
+| 22 Dec 2026 | Reviewed earlier generated code for incorrect assumptions about payment responses, cancelled access, GPS expiry, publication delays, slot changes and tracking | Reproduced failures on disposable services, corrected a test fixture that reused a GPS watermark and reran the [full suite](https://github.com/grover-p2/tomato-dispatch/actions/runs/51083912131) |
+| 22 Dec 2026 | Prepared the submission checklist, architecture, audit report and walkthrough | Compared the brief with endpoint schemas, migration SQL, CI logs and deployment status. Added an automated [repository history check](.github/workflows/history.yml) |
+
+No model decides who may read an order, whether a payment is valid, which rider receives an offer or whether a slot is free. The optional runtime model selects a zero-argument tool. Server code checks ownership and renders information from stored facts. CI exercises an OpenAI-compatible test fixture and fallback. It does not establish live provider performance.
 
 ## Deployment boundaries
 

@@ -26,3 +26,36 @@ jobs:
             .paths["/api/support/ask"].post'
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$ORIGIN/api/me")" = 401
           echo "Verified public HTTPS service $ORIGIN"
+
+      - name: Open the live link in an isolated Chrome context
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --ignore-scripts --no-save playwright-core@1.56.1
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { chromium } from 'playwright-core'
+          const browser = await chromium.launch({ channel: 'chrome', headless: true })
+          try {
+            const context = await browser.newContext()
+            assert.deepEqual(await context.cookies(), [])
+            const page = await context.newPage()
+            const origin = process.env.ORIGIN
+            const result = await page.goto(origin + '/', { timeout: 60000 })
+            assert.ok(result.ok())
+            assert.equal(new URL(page.url()).origin, origin)
+            assert.match(new URL(page.url()).pathname, /^\/docs\/?$/)
+            await page.locator('.swagger-ui .opblock').first().waitFor({ timeout: 30000 })
+            const paths = await page.locator('.opblock-summary-path').allTextContents()
+            const displayed = paths.map(path => path.replace(/[\s\u200b]+/g, ''))
+            for (const path of ['/api/orders', '/api/eval/actors', '/api/payments/webhook',
+                '/api/orders/{id}', '/api/orders/{id}/status', '/api/orders/{id}/track',
+                '/api/riders/{id}/location', '/api/riders/{id}/offers',
+                '/api/riders/{id}/offers/{offerId}/accept', '/api/support/ask']) {
+              assert.ok(displayed.includes(path), 'Missing operation in Swagger ' + path)
+            }
+            console.log('Clean browser opened the public root and rendered all ten required paths')
+          } finally {
+            await browser.close()
+          }
+          NODE
+
