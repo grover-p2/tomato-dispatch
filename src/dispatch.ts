@@ -12,13 +12,45 @@ export type DispatchJob=Lease & {radius:number}
 export async function lease(){
   const {rows}=await pool.query<RegionalLease>(`
     WITH chosen AS (
-      SELECT order_id FROM dispatch_jobs WHERE due_at<=now() AND lease_until<=now()
-      ORDER BY due_at,order_id LIMIT 64 FOR UPDATE SKIP LOCKED
+      SELECT j.order_id,e.created_at AS ready_at,j.due_at
+      FROM dispatch_jobs j JOIN order_outbox e ON e.order_id=j.order_id
+      WHERE j.due_at<=now() AND j.lease_until<=now()
+      -- Prefer older READY orders. Promote overdue work so repeated retries
+      -- in an empty region cannot starve another region or pending checks.
+      ORDER BY CASE WHEN j.due_at<=now()-interval '1 second' THEN j.due_at END NULLS LAST,
+        e.created_at,j.order_id LIMIT 64 FOR UPDATE OF j SKIP LOCKED
     ), claimed AS (
     UPDATE dispatch_jobs j SET lease_until=now()+interval '5 seconds',lease_id=COALESCE(j.lease_id,gen_random_uuid())
-    FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id)
-    SELECT c.*,d.shop_lat lat,d.shop_lng lng FROM claimed c JOIN details d ON d.id=c.order_id`)
+    FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id,chosen.ready_at,chosen.due_at)
+    -- UPDATE RETURNING alone makes no guarantee about queue order.
+    SELECT c.order_id,c.lease_id,d.shop_lat lat,d.shop_lng lng
+    FROM claimed c JOIN details d ON d.id=c.order_id
+    ORDER BY CASE WHEN c.due_at<=now()-interval '1 second' THEN c.due_at END NULLS LAST,
+      c.ready_at,c.order_id`)
   return rows
+}
+
+// Ages include READY orders still awaiting outbox relay. Only recent, positive
+// evidence is counted as an empty fleet or a fully booked nearby fleet.
+export async function dispatchMetrics(){
+  const {rows}=await pool.query(`
+    WITH backlog AS (
+      SELECT greatest(0,extract(epoch FROM now()-e.created_at)) AS age,
+        f.id IS NOT NULL AS pending,j.last_empty_at,j.last_full_at
+      FROM orders o JOIN order_outbox e ON e.order_id=o.id
+      LEFT JOIN dispatch_jobs j ON j.order_id=o.id
+      LEFT JOIN offers f ON f.order_id=o.id AND f.state='PENDING' AND f.expires_at>now()
+      WHERE o.status='READY' AND o.paid AND o.rider_id IS NULL
+    )
+    SELECT count(*)::int AS unassigned_ready,
+      count(*) FILTER (WHERE pending)::int AS pending_offers,
+      coalesce(max(age),0)::float8 AS oldest_ready_seconds,
+      count(*) FILTER (WHERE NOT pending AND age>=5)::int AS waiting_over_5s,
+      count(*) FILTER (WHERE NOT pending AND age>=30)::int AS waiting_over_30s,
+      count(*) FILTER (WHERE NOT pending AND last_empty_at>=now()-interval '5 seconds')::int AS no_nearby_riders,
+      count(*) FILTER (WHERE NOT pending AND last_full_at>=now()-interval '5 seconds')::int AS capacity_blocked
+    FROM backlog`)
+  return rows[0]
 }
 
 export async function exhausted(job:DispatchJob){
@@ -29,13 +61,20 @@ export async function exhausted(job:DispatchJob){
     [job.order_id,job.lease_id])
 }
 
-async function schedule(c:Client,id:string,offer?:string,empty=false){
+async function schedule(c:Client,id:string,offer?:string,searched?:string[]){
   // Recheck a pending rider every two seconds without extending the deadline.
   await c.query(`UPDATE dispatch_jobs SET lease_id=NULL,lease_until='-infinity',failures=0,
-    last_empty_at=CASE WHEN $3::boolean THEN clock_timestamp() END,
+    last_empty_at=CASE WHEN cardinality($3::uuid[])=0 THEN clock_timestamp() END,
+    -- Confirm every nearby slot is booked. A skipped lock or route mismatch
+    -- alone is not evidence of a capacity shortage.
+    last_full_at=CASE WHEN cardinality($3::uuid[])>0 AND NOT EXISTS (
+      SELECT 1 FROM rider_slots s WHERE s.rider_id=ANY($3::uuid[]) AND NOT EXISTS (
+        SELECT 1 FROM offers b WHERE b.rider_id=s.rider_id AND b.slot=s.slot
+        AND b.state IN ('PENDING','ACCEPTED'))
+    ) THEN clock_timestamp() END,
     due_at=CASE WHEN $2::uuid IS NULL THEN clock_timestamp()+(0.5+random()*0.2)*interval '1 second'
       ELSE least(clock_timestamp()+interval '2 seconds',(SELECT expires_at FROM offers WHERE id=$2))
-      END WHERE order_id=$1`,[id,offer??null,empty])
+      END WHERE order_id=$1`,[id,offer??null,searched??null])
 }
 
 // The actor row serializes decisions spanning different physical slots.
@@ -47,6 +86,11 @@ async function compatible(c:Client,rider:string,start:Point,order:Order){
     WHERE f.rider_id=$1 AND f.order_id<>$2 AND f.state IN ('PENDING','ACCEPTED')`,
     [rider,order.id])
   return routeFits(start,rows,order,features)
+}
+
+type Boundary={radius_km:number|null}
+function within(origin:Point,point:Point|null,offer:Boundary){
+  return !!point&&offer.radius_km!==null&&distance(origin,point)<=offer.radius_km
 }
 
 async function reserve(c:Client,order:Order,candidates:string[],radius:number){
@@ -76,24 +120,24 @@ async function reserve(c:Client,order:Order,candidates:string[],radius:number){
       continue
     }
     // A stale discovery snapshot cannot bypass either partial unique index.
-    const booked=await c.query<{id:string}>(`INSERT INTO offers(order_id,rider_id,slot)
-      SELECT id,$2,$3 FROM orders WHERE id=$1 AND status='READY' AND paid AND rider_id IS NULL
-      ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot])
+    const booked=await c.query<{id:string}>(`INSERT INTO offers(order_id,rider_id,slot,radius_km)
+      SELECT id,$2,$3,$4 FROM orders WHERE id=$1 AND status='READY' AND paid AND rider_id IS NULL
+      ON CONFLICT DO NOTHING RETURNING id`,[id,slot.rider_id,slot.slot,radius])
     return booked.rows[0]?.id
   }
 }
 
 export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
   if(!id||!token)return
-  const snapshot=await pool.query<{rider_id:string|null,live:boolean,lat:number,lng:number}>(`
-    SELECT f.rider_id,f.expires_at>clock_timestamp() live,d.shop_lat lat,d.shop_lng lng
+  const snapshot=await pool.query<Boundary & {rider_id:string|null,live:boolean,lat:number,lng:number}>(`
+    SELECT f.rider_id,f.radius_km,f.expires_at>clock_timestamp() live,d.shop_lat lat,d.shop_lng lng
     FROM dispatch_jobs j JOIN details d ON d.id=j.order_id
     LEFT JOIN offers f ON f.order_id=d.id AND f.state='PENDING'
     WHERE j.order_id=$1 AND j.lease_id=$2 AND j.due_at<=clock_timestamp()`,[id,token])
   const before=snapshot.rows[0]
   if(!before)return
   // Do the potentially large GEO search outside the SQL lock interval.
-  const watching=before.live&&before.rider_id&&await fix(before.rider_id)
+  const watching=before.live&&before.rider_id&&within(before,await fix(before.rider_id),before)
   const candidates=watching?[]:await nearby(before,radius)
   await tx(async c=>{
     const order=await getOrder(id,c)
@@ -104,26 +148,38 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
       return
     }
-    const pending=await c.query<{id:string,rider_id:string,live:boolean}>(`
-      SELECT id,rider_id,expires_at>clock_timestamp() AS live FROM offers
+    const pending=await c.query<Boundary & {id:string,rider_id:string,live:boolean}>(`
+      SELECT id,rider_id,radius_km,expires_at>clock_timestamp() AS live FROM offers
       WHERE order_id=$1 AND state='PENDING' FOR UPDATE`,[id])
     const prev=pending.rows[0]
     if(prev){
-      if(prev.live&&await fix(prev.rider_id))return schedule(c,id,prev.id)
-      await c.query("UPDATE offers SET state='EXPIRED' WHERE id=$1 AND state='PENDING'",[prev.id])
+      const current=prev.live?await fix(prev.rider_id):null
+      if(within(shop(order),current,prev))return schedule(c,id,prev.id)
+      await c.query("UPDATE offers SET state=$2 WHERE id=$1 AND state='PENDING'",
+        [prev.id,current?'CANCELLED':'EXPIRED'])
+      // The rider moved between discovery and the locked check.
+      if(watching)return wake(c,id)
     }
     const offer=await reserve(c,order,candidates,radius)
-    await schedule(c,id,offer,!watching&&candidates.length===0)
+    await schedule(c,id,offer,offer?undefined:candidates)
   })
 }
 
 export async function inbox(rider:string){
-  if(!await fix(rider))return {offers:[]}
-  const {rows}=await pool.query(`
-    SELECT f.id offer_id,f.order_id FROM offers f JOIN orders o ON o.id=f.order_id
+  const current=await fix(rider)
+  if(!current)return {offers:[]}
+  const {rows}=await pool.query<Boundary & Point & {offer_id:string,order_id:string}>(`
+    SELECT f.id offer_id,f.order_id,f.radius_km,o.shop_lat lat,o.shop_lng lng
+    FROM offers f JOIN details o ON o.id=f.order_id
     WHERE f.rider_id=$1 AND f.state='PENDING' AND f.expires_at>clock_timestamp()
       AND o.status='READY' AND o.rider_id IS NULL AND o.paid ORDER BY f.expires_at,f.id`,[rider])
-  return {offers:rows}
+  return {offers:rows.filter(o=>within(o,current,o)).map(({offer_id,order_id})=>({offer_id,order_id}))}
+}
+
+async function wake(c:Client,id:string){
+  const result=await c.query(`UPDATE dispatch_jobs SET lease_id=NULL,lease_until='-infinity',
+    due_at=clock_timestamp(),failures=0 WHERE order_id=$1`,[id])
+  ensure(result.rowCount,409,'Offer closed')
 }
 
 export async function accept(rider:string,offer:string){
@@ -137,19 +193,18 @@ export async function accept(rider:string,offer:string){
       const o=await getOrder(id,c)
       ensure(o.status==='READY'&&!o.rider_id&&o.paid,409,'Order unavailable')
       await c.query('SELECT order_id FROM dispatch_jobs WHERE order_id=$1 FOR UPDATE',[id])
-      const held=await c.query(`SELECT id FROM offers WHERE id=$1 AND order_id=$2
+      const held=await c.query<Boundary>(`SELECT radius_km FROM offers WHERE id=$1 AND order_id=$2
         AND rider_id=$3 AND state='PENDING' FOR UPDATE`,[offer,id,rider])
       ensure(held.rowCount,409,'Offer closed')
       await c.query('SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE',[rider])
       const current=await fix(rider)
       ensure(current,409,'Rider offline')
-      if(!await compatible(c,rider,current,o)){
+      if(!within(shop(o),current,held.rows[0])||!await compatible(c,rider,current,o)){
         // Movement or a pickup can change the route while the offer is pending.
         const revoked=await c.query(`UPDATE offers SET state='CANCELLED'
           WHERE id=$1 AND state='PENDING' AND expires_at>clock_timestamp()`,[offer])
         ensure(revoked.rowCount,409,'Offer expired')
-        await c.query(`UPDATE dispatch_jobs SET lease_id=NULL,lease_until='-infinity',
-          due_at=clock_timestamp() WHERE order_id=$1`,[id])
+        await wake(c,id)
         return null
       }
       // The reservation already owns one unique physical slot. Convert it in place.
@@ -179,9 +234,7 @@ export async function reject(rider:string,offer:string){
     const id=item.rows[0].order_id
     const o=await getOrder(id,c)
     ensure(o.status==='READY'&&!o.rider_id,409,'Order unavailable')
-    const schedule=await c.query(`UPDATE dispatch_jobs SET due_at=clock_timestamp(),
-      lease_id=NULL,lease_until='-infinity',failures=0 WHERE order_id=$1`,[id])
-    ensure(schedule.rowCount,409,'Offer closed')
+    await wake(c,id)
     const changed=await c.query(`UPDATE offers SET state='CANCELLED'
       WHERE id=$1 AND rider_id=$2 AND state='PENDING' AND expires_at>clock_timestamp()`,[offer,rider])
     ensure(changed.rowCount,409,'Offer closed')

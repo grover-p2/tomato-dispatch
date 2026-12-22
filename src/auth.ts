@@ -34,9 +34,11 @@ function budget(route:string){
 }
 export async function protectedRoute(req:FastifyRequest){
   try{await req.jwtVerify()}catch{ensure(false,401,'Invalid or expired bearer token')}
-  const {sub,role,exp}=req.user
-  ensure(typeof sub==='string'&&idPattern.test(sub)&&Number.isInteger(exp)&&exp>Date.now()/1000,
+  const {role,exp}=req.user
+  ensure(typeof req.user.sub==='string'&&idPattern.test(req.user.sub)&&Number.isInteger(exp)&&exp>Date.now()/1000,
     401,'Invalid token claims')
+  const sub=req.user.sub.toLowerCase()
+  req.user.sub=sub
   const cacheable=req.routeOptions.config.locationPing===true&&role==='RIDER'
   const key='rider-auth:'+sub
   // Concurrent commands share a Redis pipeline. JWT verification still runs on each ping.

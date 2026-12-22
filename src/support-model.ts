@@ -12,10 +12,10 @@ const tools=Object.entries(descriptions).map(([name,description])=>({
 }))
 
 export function fallback(question:string):Tool{
-  const q=question.toLowerCase()
+  const q=question.toLowerCase().replace(/\s+/g,' ')
   if(/\b(why|late|delay\w*|stuck|waiting|slow|overdue)\b|too long/.test(q))return 'classify_delay_reason'
   if(/\b(pick\w*|collect\w*|timeline|history|milestones?)\b/.test(q))return 'get_order_timeline'
-  if(/\b(eta|when|arriv\w*|time)\b|how (long|soon)/.test(q))return 'get_order_eta'
+  if(/\b(eta|when|arriv\w*|time)\b|\bhow (?:much )?(?:long(?:er)?|soon)\b|\bhow many (?:more )?(?:mins?|minutes?|hours?)\b|\b(?:mins?|minutes?|hours?) (?:left|remaining)\b|\buntil (?:my |the )?(?:food|order|delivery|it) (?:gets here|comes)\b/.test(q))return 'get_order_eta'
   if(/\b(where|track\w*|rider|location|far)\b/.test(q))return 'get_rider_location'
   return 'get_order_details'
 }

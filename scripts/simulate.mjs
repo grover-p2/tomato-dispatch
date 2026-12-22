@@ -5,14 +5,16 @@ import {performance} from 'node:perf_hooks'
 
 const count=Number(process.env.ORDERS||process.argv[2]||200)
 assert.ok(Number.isInteger(count)&&count>0&&count<=1000)
-const near={lat:count===200?25:26,lng:77}
+const fleet=Number(process.env.RIDERS||100)
+assert.ok(Number.isInteger(fleet)&&fleet>=1&&fleet<=1000)
+const near={lat:count===1000?(fleet===500?22:23):count===200?25:26,lng:77}
 const clock=()=>performance.now()
 const round=x=>Math.round(x*100)/100
 function distribution(values){
   assert.ok(values.length&&values.every(x=>Number.isFinite(x)&&x>=0))
   const sorted=[...values].sort((a,b)=>a-b)
   const p=q=>round(sorted[Math.ceil(q*sorted.length)-1])
-  return {n:sorted.length,p50:p(.5),p95:p(.95),p99:p(.99)}
+  return {n:sorted.length,p50:p(.5),p95:p(.95),p99:p(.99),max:p(1)}
 }
 async function pool(items,fn){
   let cursor=0
@@ -25,16 +27,20 @@ async function pool(items,fn){
 }
 function database(ids){
   const list=[...ids].map(id=>{assert.match(id,/^[a-f0-9-]{36}$/);return "'"+id+"'"}).join(',')
-  const sql=`WITH attempts AS (
+  const sql=`WITH observations AS (
+    SELECT *,min(recorded_at) OVER (PARTITION BY offer_id) AS issued
+    FROM qa_load WHERE order_id IN (${list})), attempts AS (
     SELECT order_id,min(recorded_at) AS offered,
       min(recorded_at) FILTER (WHERE state='ACCEPTED') AS assigned,
+      min(recorded_at-issued) FILTER (WHERE state='ACCEPTED') AS response,
       count(*) FILTER (WHERE state='ACCEPTED') AS winners,
       count(*) FILTER (WHERE state='EXPIRED') AS expired,
       count(*) FILTER (WHERE state='CANCELLED') AS rejected,
       max(load) AS peak,count(*) FILTER(WHERE load>capacity OR load<0 OR slot_load>1) AS violations
-    FROM qa_load WHERE order_id IN (${list}) GROUP BY order_id)
+    FROM observations GROUP BY order_id)
     SELECT json_agg(json_build_object(
       'dispatch',extract(epoch FROM offered-h.occurred_at)*1000,
+      'response',extract(epoch FROM response)*1000,
       'assignment',extract(epoch FROM assigned-h.occurred_at)*1000,
       'status',o.status,'wins',winners,'violations',violations,'peak',peak,
       'expired',expired,'rejected',rejected))
@@ -46,6 +52,9 @@ function database(ids){
   assert.ok(rows.every(r=>r.status==='DELIVERED'&&r.wins===1))
   const sum=k=>rows.reduce((n,r)=>n+r[k],0)
   return {dispatchMs:distribution(rows.map(r=>r.dispatch)),assignmentMs:distribution(rows.map(r=>r.assignment)),
+    winningOfferToAcceptMs:distribution(rows.map(r=>r.response)),
+    firstOfferOver5s:rows.filter(r=>r.dispatch>5000).length,
+    firstOfferOver30s:rows.filter(r=>r.dispatch>30000).length,
     dbDoubleAssignments:rows.filter(x=>x.wins>1).length,dbCapacityViolations:sum('violations'),
     peakReservedAndAssigned:Math.max(...rows.map(x=>x.peak)),expired:sum('expired'),rejected:sum('rejected')}
 }
@@ -90,8 +99,8 @@ async function subscribe([o,r]){
 }
 async function simulate(){
   const {riders,customers,restaurants}=await api('/eval/actors',null,{
-    riders:100,restaurants:10,customers:100,near,rider_capacity:2})
-  assert.equal(riders.length,100)
+    riders:fleet,restaurants:10,customers:100,near,rider_capacity:2})
+  assert.equal(riders.length,fleet)
   const start=clock()
   async function move(){
     const wave=++waves
@@ -112,7 +121,12 @@ async function simulate(){
   assert.ok(Number.isInteger(rejectCount)&&rejectCount>=0&&rejectCount<=count-ignoreCount)
   try{
     await move()
-    await pool(Array.from({length:count}),async(_,i)=>{
+    // Allow inbox polls as soon as preparation starts. Register the order
+    // before READY so a fast worker can never beat the in-memory lookup.
+    let failure,readyCount=0,earlyAccepts=0,openStreams=0
+    const work=[]
+    const run=task=>work.push(task.catch(e=>{failure??=e}))
+    run(pool(Array.from({length:count}),async(_,i)=>{
       const customer=customers[i%100],shop=restaurants[i%10]
       const o=await api('/orders',customer,{restaurant_id:shop.id,total:100+i,
         delivery_location:{lat:near.lat+.015,lng:near.lng+.01}},{'Idempotency-Key':crypto.randomUUID()})
@@ -121,14 +135,31 @@ async function simulate(){
       await status(o,shop,'ACCEPTED')
       await sleep(50+i%100)
       const sent=clock()
-      await status(o,shop,'READY')
       orders.set(o.id,{customer,sent})
-    })
-    assert.equal(orders.size,count)
+      await status(o,shop,'READY')
+      readyCount++
+    }))
+    async function finish(batch){
+      await pool(batch,([o,r])=>status(o,r,'PICKED_UP'))
+      const sample=batch.slice(0,24-openStreams)
+      openStreams+=sample.length
+      streams=Math.max(streams,openStreams)
+      try{
+        await Promise.all([sleep(5100),...sample.map(async pair=>(await subscribe(pair))())])
+      }finally{openStreams-=sample.length}
+      await pool(batch,async([o,r])=>{
+        const done=await status(o,r,'DELIVERED')
+        assert.equal(done.status,'DELIVERED')
+        loads.set(r.id,loads.get(r.id)-1)
+        delivered.add(o.id)
+      })
+    }
     while(delivered.size<count){
+      if(failure)throw failure
       assert.ok(clock()-start<120000,'Simulation exceeded two minutes')
+      if(!orders.size||assigned.size===count){await sleep(50);continue}
       const batch=[]
-      await pool(riders,async r=>{
+      await pool(riders.filter(r=>(loads.get(r.id)||0)<r.capacity),async r=>{
         for(const f of await inbox(r)){
           const item=orders.get(f.order_id)
           if(!item)continue
@@ -146,6 +177,7 @@ async function simulate(){
           assert.equal(o.rider_id,r.id)
           assert.equal(o.id,f.order_id)
           if(assigned.has(o.id))doubles++
+          if(readyCount<count)earlyAccepts++
           assigned.add(o.id)
           const load=(loads.get(r.id)||0)+1
           loads.set(r.id,load)
@@ -154,18 +186,13 @@ async function simulate(){
           batch.push([o,r])
         }
       })
-      if(!batch.length){await sleep(600);continue}
-      await pool(batch,([o,r])=>status(o,r,'PICKED_UP'))
-      const observers=await Promise.all(batch.slice(0,24).map(subscribe))
-      streams=Math.max(streams,observers.length)
-      await Promise.all([sleep(5100),...observers.map(read=>read())])
-      await pool(batch,async([o,r])=>{
-        const done=await status(o,r,'DELIVERED')
-        assert.equal(done.status,'DELIVERED')
-        loads.set(r.id,loads.get(r.id)-1)
-        delivered.add(o.id)
-      })
+      if(batch.length)run(finish(batch))
+      await sleep(batch.length?150:500)
     }
+    await Promise.all(work)
+    if(failure)throw failure
+    assert.equal(readyCount,count)
+    console.log('Accepted before all READY responses',earlyAccepts)
   }finally{clearInterval(timer)}
   for(const result of await Promise.all(pending))if(result instanceof Error)throw result
   const elapsed=clock()-start

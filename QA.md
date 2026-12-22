@@ -16,7 +16,7 @@ npm test
 docker compose up -d --build --scale worker=2 --wait --wait-timeout 180
 db() { docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1; }
 db < test/audit.sql
-docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL=false api
+docker compose run -d --no-deps -p 127.0.0.1:3001:3000 -e ENABLE_EVAL_ENDPOINTS=false api
 export SECOND_API=http://127.0.0.1:3001
 export DISABLED_URL=$SECOND_API
 curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$SECOND_API/ready"
@@ -48,17 +48,17 @@ The final command preserves the project volumes. Use a fresh project for another
 | dispatch.mjs | Pause INSERT while dispatch owns the order lock, observe cancellation waiting, then check the booking and schedule. Also race acceptance against cancellation |
 | dispatch.mjs | A separate BullMQ process runs the real dispatch transaction then receives SIGKILL before returning. A second processor must recover the stalled job with the same ID and preserve exactly one offer |
 | tracking.mjs, silence.mjs | Owner-only access, cross-API updates, reconnect, shared rider privacy and real 60-second inactivity |
-| simulate.mjs | Two workloads with 100 moving riders, 10 restaurants and capacity two. 16 concurrent client loops, 50–149 ms simulated preparation, signed payments and accelerated deliveries. Each batch holds capacity for at least 5.1 seconds before release |
+| simulate.mjs | Two workloads with 100 moving riders, 10 restaurants and capacity two. Separate pools of up to 16 concurrent clients for order preparation, polling, delivery and GPS, 50–149 ms simulated preparation, signed payments and accelerated deliveries. Each batch holds capacity for at least 5.1 seconds before release |
 
 ## Reading the SIMULATION log
 
-The two sizes use separate fleets and geographic areas. Each run deliberately ignores one offer for the full 30 seconds and explicitly rejects four. Set TIMEOUT_OFFERS to 0 or 1 and REJECT_OFFERS to a nonnegative integer to vary the mix. Offers are polled in batches after all orders have reached READY. This produces capacity pressure, and the time to acceptance includes client polling and simulated work.
+The two sizes use separate fleets and geographic areas. Each run deliberately ignores one offer for the full 30 seconds and explicitly rejects four. Set TIMEOUT_OFFERS to 0 or 1 and REJECT_OFFERS to a nonnegative integer to vary the mix. Polls overlap preparation, pickup and delivery. A counter reports how many orders were accepted before the last READY response. Use `TIMEOUT_OFFERS=0 RIDERS=100 QA_DB=1 npm run simulate -- 1000` and repeat on a fresh stack with `RIDERS=500` to separate rider supply from scheduler delays. Never run fleet simulations on the shared deployment.
 
-- **dispatchMs** measures the READY history timestamp to the first pending offer in PostgreSQL. **assignmentMs** measures READY to successful acceptance. Both are server-side row timestamps inside transactions, before commit. **firstObservedMs** includes the client polling delay from the READY request to receipt of the first inbox result.
+- **dispatchMs** measures the READY history timestamp to the first pending offer in PostgreSQL. **assignmentMs** measures READY to successful acceptance. **winningOfferToAcceptMs** isolates the successful offer from its issue to acceptance. **firstOfferOver5s** and **firstOfferOver30s** count slow first offers. All use server-side row timestamps inside transactions, before commit. **firstObservedMs** includes the client polling delay from the READY request to receipt of the first inbox result.
 - **assignmentSuccessPct** is distinct accepted orders divided by requested orders. **doubleAssignments** and **capacityViolations** count client observations. QA_DB also checks the stored winners and peak combined pending plus accepted load across all observed booking transitions.
 - **apiErrorPct** counts HTTP errors or transport failures divided by simulator API attempts, including stream connections. Deliberate negative requests from the race suite are excluded. Unexpected HTTP failures abort the run. A run without a final summary is incomplete.
 - **gpsPerSecond** includes the initial wave and each five-second update wave through the end of the timed run. **gpsMs** measures individual request times. The larger location benchmarks separately measure paced and burst throughput.
-- **sseGpsMs** measures elapsed client time from sending a matching GPS ping until the updated customer frame is read. Up to 24 distinct order streams are opened per batch. The test checks the order and rider IDs. Reported percentiles use nearest rank in milliseconds. The simulator clock starts after actor provisioning and ends after delivery and pending pings, before the SQL audit.
+- **sseGpsMs** measures elapsed client time from sending a matching GPS ping until the updated customer frame is read. Up to 24 distinct order streams are open concurrently across batches. The test checks the order and rider IDs. Reported percentiles use nearest rank in milliseconds. The simulator clock starts after actor provisioning and ends after delivery and pending pings, before the SQL audit.
 - **test/invariants.sql** checks historical reservation and release counts, overlapping rider slots and orders, duplicate winners, mismatched assignments, terminal bookings, remaining schedules, outbox consistency and payments. The audit uses a sequence to order captured changes, with per-run database queries restricted to simulator order IDs. Audit instrumentation adds overhead.
 
 The tests exercise an accelerated workload on a single runner. They do not establish production throughput or citywide routing accuracy.

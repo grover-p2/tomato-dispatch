@@ -71,6 +71,7 @@ model Offer {
   riderId   String    @map("rider_id") @db.Uuid
   slot      Int
   state     String    @default("PENDING")
+  radiusKm  Float?    @map("radius_km")
   expiredAt DateTime? @map("expired_at") @db.Timestamptz(6)
   expiresAt DateTime  @default(dbgenerated("clock_timestamp() + interval '30 seconds'")) @map("expires_at") @db.Timestamptz(6)
   order     Order     @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -84,6 +85,7 @@ model DispatchJob {
   orderId    String   @id @map("order_id") @db.Uuid
   dueAt      DateTime @default(now()) @map("due_at") @db.Timestamptz(6)
   leaseId    String?  @map("lease_id") @db.Uuid
+  lastFullAt DateTime? @map("last_full_at") @db.Timestamptz(6)
   lastEmptyAt DateTime? @map("last_empty_at") @db.Timestamptz(6)
   failures   Int      @default(0)
   leaseUntil DateTime @default(dbgenerated("'-infinity'::timestamptz")) @map("lease_until") @db.Timestamptz(6)

@@ -115,7 +115,15 @@ test('experiment surge is local, nearest-first and bounded by free slots',async(
   const counts=await Promise.all([near,outer,beyond,cold.riders[0]].map(async r=>(await inbox(r)).length))
   assert.deepEqual(counts,[1,enabled?1:0,0,0])
   result('regionalSupply',{hotOffers:counts[0]+counts[1],outsideMax:counts[2],quietExpanded:counts[3]})
-  await cancel([first,...more,quiet])
+  if(enabled){
+    const [held]=await inbox(outer)
+    const chosen=more.find(o=>o.id===held.order_id)
+    await cancel(more.filter(o=>o!==chosen))
+    // Pressure has subsided. Rechecking the pending offer must retain 8 km.
+    await sleep(2600)
+    assert.equal((await api(claim(outer,held),outer,{})).rider_id,outer.id)
+    await cancel([first,chosen,quiet])
+  }else await cancel([first,...more,quiet])
 })
 
 test('incompatible reservations on separate slots cannot race past the route check',{skip:!enabled},async()=>{

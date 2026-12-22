@@ -30,6 +30,14 @@ test('scoped function calls, payment, injection, outages, recorded pickup and ET
   await ask(o,null,'where is my order?',401)
   await ask(o,c,'   ',400)
   if(process.env.SUPPORT_API)assert.equal(count(),before)
+  for(const question of ['How much longer until my food gets here?','How many minutes left?',
+    'How many more minutes?', 'How soon will it get here?']){
+    const answer=await ask(o,c,question,200,base)
+    assert.equal(answer.selected_tool,'get_order_eta')
+    assert.equal(answer.intent,'eta')
+    assert.equal(answer.eta_seconds,null)
+    assert.match(answer.answer,/estimate is unavailable/)
+  }
   const initial=await ask(o,c,'order status')
   assert.equal(initial.status,'PLACED')
   assert.equal(initial.delay_reason,'PAYMENT_PENDING')

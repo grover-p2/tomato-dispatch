@@ -197,6 +197,14 @@ The [controlled CI run](https://github.com/grover-p2/tomato-dispatch/actions/run
 
 Both runs had zero duplicate assignments and zero observed capacity violations. With only 200 slots, the larger burst waits for capacity to return. Run load tests on a disposable isolated stack as described in [QA.md](QA.md). Use the single-order smoke check on the public host.
 
+## Dispatch operations
+
+- Each pending offer stores its original search radius. The inbox, worker and accept transaction compare the latest rider fix to the restaurant using that radius. Moving out of range hides the offer. Acceptance withdraws it, releases the slot and wakes the schedule before returning 409. The worker also checks pending riders about every two seconds. A later change in surge demand does not resize an existing offer. Legacy pending offers with no known radius are withdrawn. Accepted deliveries keep their rider.
+- Among due schedules, older READY orders get priority. Work overdue by a second takes precedence in due-time order to prevent starvation. Concurrent workers and skipped locks mean the queue is not strictly FIFO.
+- `GET /api/ops/dispatch` requires an admin bearer token. `unassigned_ready` and `oldest_ready_seconds` include pending offers. `pending_offers` counts live reservations. `waiting_over_5s` and `waiting_over_30s` count orders with no live offer. `no_nearby_riders` and `capacity_blocked` count recent searches (last five seconds) with no online candidate or all nearby slots booked, respectively. Route incompatibility or lock contention alone does not indicate a full fleet.
+- The simulator polls while orders are prepared and deliveries run independently. For separate first-offer, winning-offer response and total assignment latency see [QA](QA.md#reading-the-simulation-log). Historical numbers above used the original sequential preparation phase.
+- The free host can sleep. The public verification workflow retries startup responses including HTML until all three dependencies report ready. An external evaluator still needs to allow startup time. An always-on service requires a separate hosting decision.
+
 ## Evaluation sequence
 
 Use application/json and Authorization: Bearer TOKEN on protected calls. Successful orders include id, total, status, paid, rider_id, location and eta_seconds. IDs are UUIDs. Use decimal coordinates within Redis GEO bounds. Money is a positive integer in minor units. Error example — `{"error":{"code":409,"message":"Offer expired or closed"}}`.
@@ -391,7 +399,7 @@ data: {"id":"3470bf5f-0101-4805-9f0c-47cbb6d23762","status":"PICKED_UP","total":
 ```
 
 - `location_status` is unassigned, live, unavailable or ended. Only the assigned rider's fix is exposed. No customer IDs, other orders, route stops, delivery addresses or payment references are streamed.
-- `at` is Redis receipt time and `observed_at` is sample time, both Unix milliseconds. At 60 seconds from the earlier timestamp the service refreshes the snapshot. A missing or stale fix clears location and assigned ETA until a fresh ping. Clients should also hide expired points while disconnected.
+- `at` is Redis receipt time and `observed_at` is sample time, both Unix milliseconds. At 60 seconds from the earlier timestamp the service refreshes the snapshot. An unavailable ETA always has a null SSE eta_source. A missing or stale fix clears location and assigned ETA until a fresh ping. Clients should also hide expired points while disconnected.
 - Redis Pub/Sub sends order and rider invalidations across API processes. The gateway rereads authorized state and suppresses duplicates. A five-second refresh repairs missed messages. Rapid changes can coalesce. Reconnect to any instance for current state. There is no historical event log or Last-Event-ID replay.
 - Idle streams send a comment heartbeat about every 15–20 seconds. Disable proxy buffering and set read timeouts above 35 seconds. The [Node reader](scripts/track.mjs) reconnects after three seconds on unexpected EOF or network failure and drops a stalled connection after 35 seconds. JWT expiry closes the stream. Obtain fresh credentials on 401. Stop on 403 or 404.
 - DELIVERED sends zero remaining seconds and CANCELLED sends null. Both clear GPS and end the stream. Disconnect removes listener registrations and timers. Slow connections with over 64 KiB buffered are dropped.

@@ -44,7 +44,7 @@ erDiagram
 | actors and rider_slots | A rider has numbered slots keyed by rider_id and slot. The provisioning trigger validates ordinals against capacity under a shared rider lock. Non-riders have no slots. |
 | orders | UUID primary key. Unique customer_id and idem pair. A JSONB request body distinguishes matching retries from conflicting bodies. Total is an integer in minor units. The details view adds pickup coordinates. |
 | payments | event_id is globally unique. order_id is also unique. A valid payment sets paid and leaves the order PLACED for the restaurant. |
-| offers | Each attempt has an immutable order, rider, slot and deadline. Partial unique indexes one_booking and one_slot prevent overlapping bookings. Pending and accepted both occupy a slot. Completed preserves the winner without consuming capacity. |
+| offers | Each attempt has an immutable order, rider, slot, search radius and deadline. Partial unique indexes one_booking and one_slot prevent overlapping bookings. Pending and accepted both occupy a slot. Completed preserves the winner without consuming capacity. |
 | order_history | One row per order and milestone. Support uses observed facts including payment, pickup and assignment. |
 | order_outbox and dispatch_jobs | One READY event per order. A due schedule stores a decision UUID, lease deadline and failure count. Redis queue loss can be repaired from this schedule. |
 
@@ -55,7 +55,7 @@ erDiagram
 1. **Place.** The customer supplies an idempotency key. If concurrent inserts collide, the loser reads the winner in a fresh READ COMMITTED statement. Equal JSON returns the same order. A changed body returns 409.
 2. **Pay.** A scoped parser checks the signature before parsing JSON. The provider signs the timestamp, a dot and the literal payload bytes. The server uses a five-minute skew window and constant-time comparison. In one transaction it locks the order, verifies the amount, records the unique event and sets paid. A duplicate is acknowledged without another effect.
 3. **Prepare.** Only the owning restaurant advances a paid order through ACCEPTED to READY. An AFTER UPDATE trigger inserts the outbox row. A rollback loses both writes together.
-4. **Offer.** The relay atomically creates the schedule and marks the outbox processed. Workers claim due rows with SKIP LOCKED and publish BullMQ jobs. A worker searches live riders by distance from the restaurant. Untried riders come first. Older attempts rotate after all available candidates have been tried.
+4. **Offer.** The relay atomically creates the schedule and marks the outbox processed. Workers prioritize older READY events among due rows, promoting schedules overdue by a second, and claim them with SKIP LOCKED and publish BullMQ jobs. A worker searches live riders by distance from the restaurant. Untried riders come first. Older attempts rotate after all available candidates have been tried.
 5. **Accept.** The processor and acceptance endpoint lock the order before its schedule and pending offer. They serialize route checks on the rider. Reservation also locks a free slot. A pending offer becomes ACCEPTED in place, the order gets its rider and the schedule is removed in one commit. A deferred constraint checks agreement.
 6. **Finish.** The assigned rider moves READY to PICKED_UP to DELIVERED. Delivery changes ACCEPTED to COMPLETED, releasing one slot. A customer may cancel while PLACED, a restaurant through ACCEPTED and an admin through READY. Cancellation closes the booking and removes the schedule. A repeated terminal transition fails before capacity can change.
 
@@ -64,7 +64,7 @@ erDiagram
 | Event | Recovery and boundary |
 |---|---|
 | Queue publication fails or a worker dies | A five-second lease permits republication. Retries of an unfinished decision share a token. Completion or explicit rescheduling clears it. An old delivery cannot undo a committed decision. |
-| Rider ignores, rejects or goes offline before accepting | A pending booking is checked within about two seconds or at its deadline. Decline requests immediate redispatch. A SQL condition and trigger compare expiry to the database clock at the actual write, even if a request waited on a lock. |
+| Rider ignores, rejects or goes offline before accepting | Movement beyond the original radius also withdraws a pending offer. A pending booking is checked within about two seconds or at its deadline. Decline requests immediate redispatch. A SQL condition and trigger compare expiry to the database clock at the actual write, even if a request waited on a lock. |
 | Every eligible rider is full | Keep READY durable. Retry in roughly 500–700 ms rather than assigning beyond capacity. A locked rider can be skipped during contention. |
 | Redis restarts | A fresh ping restores availability. An accepted order stays assigned because losing GPS does not establish that the food was returned. Operations must investigate prolonged silence. |
 | A subscriber misses a message | Full snapshots on connect and periodic refresh repair missed invalidations. Reconnection does not replay every intermediate position. |

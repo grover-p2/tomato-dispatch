@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -86,6 +86,13 @@ jobs:
         run: |
           QA_DB=1 npm run simulate -- 200
           QA_DB=1 npm run simulate -- 300
+      - name: Compare 100 and 500 riders under 1000 orders without intentional timeouts
+        env:
+          TIMEOUT_OFFERS: '0'
+          QA_DB: '1'
+        run: |
+          RIDERS=100 npm run simulate -- 1000
+          RIDERS=500 npm run simulate -- 1000
       - run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/invariants.sql
       - run: node test/recovery.mjs
       - name: Benchmark five-second GPS updates through authenticated HTTP

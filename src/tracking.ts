@@ -68,7 +68,7 @@ async function frame(o:Order){
   const presence=terminal?'ended':!rider_id?'unassigned':live?'live':'unavailable'
   const data={id,status,total,paid,rider_id,location:live?location:null,
     location_status:presence,eta_seconds:presence==='unavailable'?null:eta_seconds,
-    eta_source:terminal||presence==='unavailable'?null:'distance_estimate'}
+    eta_source:terminal||eta_seconds===null||presence==='unavailable'?null:'distance_estimate'}
   return {json:JSON.stringify(data),validUntil:live?validUntil:0,terminal}
 }
 

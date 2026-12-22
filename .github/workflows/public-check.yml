@@ -15,7 +15,13 @@ jobs:
       - name: Verify public routing, Swagger, readiness and authentication
         run: |
           set -euo pipefail
-          curl -fsS --max-time 80 --retry 14 --retry-all-errors --retry-delay 5 "$ORIGIN/ready" | jq -e '.ok and .checks.postgres and .checks.redis and .checks.worker'
+          deadline=$((SECONDS+120))
+          until curl -fsS --connect-timeout 10 --max-time 20 "$ORIGIN/ready" |
+            jq -e '.ok == true and .checks.postgres == true and .checks.redis == true and .checks.worker == true'
+          do
+            if (( SECONDS >= deadline )); then echo "Readiness failed after cold-start retries"; exit 1; fi
+            sleep 4
+          done
           curl -fsS "$ORIGIN/health" | jq -e '.ok'
           curl -fsSL "$ORIGIN/docs" | grep -i swagger >/dev/null
           curl -fsS "$ORIGIN/openapi.json" | jq -e '

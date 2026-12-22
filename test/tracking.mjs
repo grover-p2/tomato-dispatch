@@ -59,6 +59,8 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
   try{
     const first=await stream.next()
     assert.equal(first.status,'PLACED')
+    assert.equal(first.eta_seconds,null)
+    assert.equal(first.eta_source,null)
     assert.equal(first.location_status,'unassigned')
     assert.ok(Date.now()-start<2500)
     await status(other,d,'CANCELLED')
@@ -127,6 +129,7 @@ test('heartbeat, stale observation, recovery, and privacy on a shared rider',asy
     assert.equal(stale.location_status,'unavailable')
     assert.equal(stale.location,null)
     assert.equal(stale.eta_seconds,null)
+    assert.equal(stale.eta_source,null)
     await ping(a,near)
     const recovered=await stream.next()
     assert.equal(recovered.location_status,'live')

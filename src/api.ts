@@ -8,7 +8,7 @@ import {ensure,authorize,type Point,type State,type Order} from './domain.js'
 import {create,change,type Create} from './orders.js'
 import {payment,verify,type Event} from './payments.js'
 import {notify,ping,limit,redis,nearest,fix,type LocationInput} from './geo.js'
-import {accept,inbox,reject} from './dispatch.js'
+import {accept,inbox,reject,dispatchMetrics} from './dispatch.js'
 import {snapshot,route,track,listen,shutdown,trackingReady} from './tracking.js'
 import {ask,ops} from './support.js'
 
@@ -36,7 +36,7 @@ app.get('/health',async()=>({ok:true}))
 app.get('/ready',async()=>{
   ensure(!draining&&trackingReady(),503,'Service unavailable')
   const [db,cache,worker]=await Promise.allSettled([
-    pool.query('SELECT j.lease_id,j.last_empty_at,f.expired_at FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
+    pool.query('SELECT j.lease_id,j.last_empty_at,j.last_full_at,f.expired_at,f.radius_km FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
   const checks={postgres:db.status==='fulfilled',redis:cache.status==='fulfilled'&&cache.value==='PONG',
     worker:worker.status==='fulfilled'&&worker.value==='1'}
   ensure(Object.values(checks).every(Boolean),503,'Dependency unavailable')
@@ -149,15 +149,26 @@ await app.register(async api=>{
     (req,reply)=>track(reply,req.params.id.toLowerCase(),req.user))
   api.post<{Body:{order_id:string,question:string}}>('/support/ask',{schema:{...secure,summary:'Ask about your order, arrival, pickup or delay',
     body:obj({order_id:uuid,question:{...str,maxLength:500,pattern:'\\S'}})}},
-    req=>ask(req.user,req.body.order_id,req.body.question))
+    req=>ask(req.user,req.body.order_id.toLowerCase(),req.body.question))
+  api.get('/ops/dispatch',{schema:{...secure,summary:'Admin • unassigned READY age and recent capacity pressure',
+    response:{200:obj({unassigned_ready:{type:'integer'},pending_offers:{type:'integer'},
+      oldest_ready_seconds:{type:'number'},waiting_over_5s:{type:'integer'},waiting_over_30s:{type:'integer'},
+      no_nearby_riders:{type:'integer'},capacity_blocked:{type:'integer'}})}}},async req=>{
+    requireRole(req.user,'ADMIN')
+    return dispatchMetrics()
+  })
   api.get('/ops/delays',{schema:secure},async req=>{
     requireRole(req.user,'ADMIN')
     return ops()
   })
   await api.register(async riders=>{
-    riders.addHook('onRequest',async req=>{
-      requireRole(req.user,'RIDER')
-      ensure(req.user.sub===(req.params as Id['Params']).id,403,'Rider access denied')
+    riders.addHook('onRequest',async req=>requireRole(req.user,'RIDER'))
+    riders.addHook('preHandler',async req=>{
+      // Use one validated spelling for ownership, Redis keys and Pub/Sub.
+      const params=req.params as {id:string,offerId?:string}
+      params.id=params.id.toLowerCase()
+      if(params.offerId)params.offerId=params.offerId.toLowerCase()
+      ensure(req.user.sub===params.id,403,'Rider access denied')
     })
     riders.post<Id & {Body:LocationInput}>('/:id/location',{
       config:{locationPing:true},

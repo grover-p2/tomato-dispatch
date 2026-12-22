@@ -45,6 +45,12 @@ test('40 simultaneous READY orders, 8 slots, 240 accepts across API processes',a
     return all.length===8&&all
   })
   assert.equal(new Set(bookings.map(x=>x.f.order_id)).size,8)
+  assert.equal((await request('/ops/dispatch',c)).code,403)
+  const pressure=await until(async()=>{
+    const x=await api('/ops/dispatch',admin)
+    return x.capacity_blocked>=32&&x
+  })
+  assert.ok(pressure.unassigned_ready>=40&&pressure.pending_offers>=8&&pressure.oldest_ready_seconds>0)
   const results=await Promise.all(bookings.flatMap(({r,f})=>
     Array.from({length:30},(_,i)=>race(claim(r,f),r,{},i))))
   assert.equal(results.filter(x=>x===200).length,8)
@@ -77,6 +83,7 @@ test('retry empty fleet, revoke silent reservation, reject old and wrong riders'
   const o=await ready(c,s)
   await sleep(1100)
   assert.equal(sql('SELECT count(*) FROM offers WHERE order_id='+uuid(o.id)),'0')
+  assert.ok((await api('/ops/dispatch',admin)).no_nearby_riders>0)
   await ping(a,near)
   const first=await offer(a,o)
   await ping(b,{...near,lat:39.01})
@@ -302,8 +309,10 @@ test('a queue delay longer than the relay lease does not starve valid work',asyn
     await ping(r,near)
     const o=await ready(c,s)
     const id=uuid(o.id)
+    const younger=await ready(c,s)
     const token=sql("INSERT INTO dispatch_jobs(order_id,due_at,lease_id,lease_until) VALUES ("+id+",'epoch',gen_random_uuid(),now()-interval '1 second') RETURNING lease_id")
     uuid(token)
+    sql("INSERT INTO dispatch_jobs(order_id,due_at) VALUES ("+uuid(younger.id)+",'epoch')")
     const job=JSON.stringify({order_id:o.id,lease_id:token,radius:5})
     docker('exec','-T','api','node','--input-type=module','-e',`
       import {lease,dispatch} from './dist/src/dispatch.js'
@@ -312,12 +321,42 @@ test('a queue delay longer than the relay lease does not starve valid work',asyn
       import assert from 'node:assert/strict'
       if(redis.status!=='ready')await once(redis,'ready')
       const original=${job}
-      assert.ok((await lease()).some(j=>j.order_id===original.order_id))
+      const ids=(await lease()).map(j=>j.order_id).filter(id=>[original.order_id,'${younger.id}'].includes(id))
+      assert.deepEqual(ids,[original.order_id,'${younger.id}'])
       await dispatch(original)
       await dispatch(original)
       process.exit(0)
     `)
     assert.equal(sql('SELECT count(*) FROM offers WHERE order_id='+id),'1')
+    await status(younger,admin,'CANCELLED')
     await status(o,admin,'CANCELLED')
   }finally{docker('start','worker')}
+})
+
+test('movement outside the issued radius withdraws a booking and releases its slot',async()=>{
+  const {near,riders:[a,b],c,s}=await actors(61,2)
+  const upper={...a,id:a.id.toUpperCase()}
+  await ping(upper,near)
+  await ping(b,{...near,lat:61.003})
+  const o=await ready(c,s)
+  const first=await offer(a,o)
+  assert.deepEqual(await inbox(upper),[first])
+  assert.equal(sql('SELECT radius_km FROM offers WHERE id='+uuid(first.offer_id)),'5')
+  await ping(upper,{...near,lat:61.1})
+  assert.deepEqual(await inbox(a),[])
+  assert.equal((await request(claim(upper,first),a,{})).code,409)
+  assert.equal(sql('SELECT state FROM offers WHERE id='+uuid(first.offer_id)),'CANCELLED')
+  const second=await offer(b,o)
+  const bCaps={...b,id:b.id.toUpperCase()}
+  const accepted=await api(claim(bCaps,{offer_id:second.offer_id.toUpperCase()}),b,{})
+  assert.equal(accepted.rider_id,b.id)
+  await status(o,admin,'CANCELLED')
+  // 6.7 km is within the surge maximum but outside a normal reservation.
+  await ping(a,near)
+  const next=await ready(c,s)
+  const prev=await offer(a,next)
+  await ping(a,{...near,lat:61.06})
+  await offer(b,next)
+  assert.equal((await request(claim(a,prev),a,{})).code,409)
+  await status(next,admin,'CANCELLED')
 })
