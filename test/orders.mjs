@@ -191,3 +191,33 @@ test('cancellation windows, pending offer cleanup and assigned capacity release'
     }
   }
 })
+
+test('signed receipts never expose customer or courier records, even on replay',async()=>{
+  const o=await place(customer,shop)
+  const raw=event(o)
+  const first=await hook(raw)
+  const second=await hook(raw)
+  for(const r of [first,second]){
+    assert.equal(r.code,200)
+    assert.deepEqual(Object.keys(r.data).sort(),['duplicate','id','paid','status','total','updated_at'])
+  }
+})
+test('a cancelled booking no longer grants rider access',async()=>{
+  if(!admin)return
+  await ping(rider,near)
+  const o=await paid()
+  await advance(o,shop,'ACCEPTED')
+  await advance(o,shop,'READY')
+  await api(claim(rider,await offer(o)),rider,{})
+  await advance(o,admin,'CANCELLED')
+  assert.equal((await request(path(o),rider)).code,403)
+})
+test('an aged GPS observation expires from discovery when it expires from tracking',async()=>{
+  const here={lat:19,lng:77}
+  await ping(stranger,here)
+  const result=await ping(rider,{...here,timestamp:Date.now()-57000})
+  assert.ok(result.applied)
+  await sleep(3300)
+  assert.equal((await api('/riders/'+rider.id+'/route',rider)).location,null)
+  assert.deepEqual((await api('/riders/'+stranger.id+'/nearby?radius_km=1',stranger)).riders,[])
+})
