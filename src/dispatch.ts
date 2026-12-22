@@ -1,3 +1,4 @@
+import {signal} from './signals.js'
 import {pool,tx,getOrder,type Client} from './db.js'
 import {features} from './features.js'
 import {ensure,shop,distance,routeFits,type Order,type Point} from './domain.js'
@@ -9,24 +10,33 @@ export type DispatchJob=Lease & {radius:number}
 
 // A token fences one decision. Re-publishing after a slow queue must not
 // invalidate the original delivery. schedule, rejection and exhaustion rotate it.
-export async function lease(){
+export async function lease(capacity=false){
   const {rows}=await pool.query<RegionalLease>(`
-    WITH chosen AS (
+    WITH promoted AS (
+      -- Bound extra work per coalesced release. Never cut short an active
+      -- lease, offer deadline, or retry backoff after a failed job.
+      SELECT j.order_id FROM dispatch_jobs j JOIN order_outbox e ON e.order_id=j.order_id
+      WHERE $1::boolean AND j.last_full_at IS NOT NULL AND j.lease_id IS NULL
+        AND j.lease_until<=now() AND j.failures=0 AND j.due_at>now()
+      ORDER BY e.created_at,j.order_id LIMIT 8 FOR UPDATE OF j SKIP LOCKED
+    ), chosen AS (
       SELECT j.order_id,e.created_at AS ready_at,j.due_at
       FROM dispatch_jobs j JOIN order_outbox e ON e.order_id=j.order_id
-      WHERE j.due_at<=now() AND j.lease_until<=now()
+      WHERE j.lease_until<=now() AND (j.due_at<=now() OR
+        j.order_id IN (SELECT order_id FROM promoted))
       -- Prefer older READY orders. Promote overdue work so repeated retries
       -- in an empty region cannot starve another region or pending checks.
       ORDER BY CASE WHEN j.due_at<=now()-interval '1 second' THEN j.due_at END NULLS LAST,
         e.created_at,j.order_id LIMIT 64 FOR UPDATE OF j SKIP LOCKED
     ), claimed AS (
-    UPDATE dispatch_jobs j SET lease_until=now()+interval '5 seconds',lease_id=COALESCE(j.lease_id,gen_random_uuid())
+    UPDATE dispatch_jobs j SET due_at=least(j.due_at,now()),
+      lease_until=now()+interval '5 seconds',lease_id=COALESCE(j.lease_id,gen_random_uuid())
     FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id,chosen.ready_at,chosen.due_at)
     -- UPDATE RETURNING alone makes no guarantee about queue order.
     SELECT c.order_id,c.lease_id,d.shop_lat lat,d.shop_lng lng
     FROM claimed c JOIN details d ON d.id=c.order_id
     ORDER BY CASE WHEN c.due_at<=now()-interval '1 second' THEN c.due_at END NULLS LAST,
-      c.ready_at,c.order_id`)
+      c.ready_at,c.order_id`,[capacity])
   return rows
 }
 
@@ -139,7 +149,7 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
   // Do the potentially large GEO search outside the SQL lock interval.
   const watching=before.live&&before.rider_id&&within(before,await fix(before.rider_id),before)
   const candidates=watching?[]:await nearby(before,radius)
-  await tx(async c=>{
+  const released=await tx(async c=>{
     const order=await getOrder(id,c)
     const owned=await c.query(`SELECT 1 FROM dispatch_jobs WHERE order_id=$1
       AND lease_id=$2 AND due_at<=clock_timestamp() FOR UPDATE`,[id,token])
@@ -158,11 +168,13 @@ export async function dispatch({order_id:id,lease_id:token,radius}:DispatchJob){
       await c.query("UPDATE offers SET state=$2 WHERE id=$1 AND state='PENDING'",
         [prev.id,current?'CANCELLED':'EXPIRED'])
       // The rider moved between discovery and the locked check.
-      if(watching)return wake(c,id)
+      if(watching){await wake(c,id);return true}
     }
     const offer=await reserve(c,order,candidates,radius)
     await schedule(c,id,offer,offer?undefined:candidates)
+    return !!prev
   })
+  if(released)signal('capacity')
 }
 
 export async function inbox(rider:string){
@@ -217,6 +229,7 @@ export async function accept(rider:string,offer:string){
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
       return getOrder(id,c)
     })
+    if(!result)signal('capacity')
     ensure(result,409,'Route changed, offer withdrawn')
     return result
   }catch(err){
@@ -227,7 +240,7 @@ export async function accept(rider:string,offer:string){
 
 
 export async function reject(rider:string,offer:string){
-  return tx(async c=>{
+  const result=await tx(async c=>{
     const item=await c.query<{order_id:string}>(
       'SELECT order_id FROM offers WHERE id=$1 AND rider_id=$2',[offer,rider])
     ensure(item.rowCount,404,'Offer not found')
@@ -240,5 +253,7 @@ export async function reject(rider:string,offer:string){
     ensure(changed.rowCount,409,'Offer closed')
     return {offer_id:offer,order_id:id,rejected:true}
   })
+  signal('capacity')
+  return result
 }
 

@@ -33,14 +33,22 @@ app.get('/openapi.json',{schema:{hide:true}},()=>app.swagger())
 let draining=false
 app.get('/',{schema:{hide:true}},async(_,reply)=>reply.redirect('/docs'))
 app.get('/health',async()=>({ok:true}))
-app.get('/ready',async()=>{
-  ensure(!draining&&trackingReady(),503,'Service unavailable')
+// Concurrent probes share only an in-flight check, never a cached green result.
+async function readiness(){
   const [db,cache,worker]=await Promise.allSettled([
     pool.query('SELECT j.lease_id,j.last_empty_at,j.last_full_at,f.expired_at,f.radius_km FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
   const checks={postgres:db.status==='fulfilled',redis:cache.status==='fulfilled'&&cache.value==='PONG',
     worker:worker.status==='fulfilled'&&worker.value==='1'}
   ensure(Object.values(checks).every(Boolean),503,'Dependency unavailable')
   return {ok:true,checks}
+}
+let checking:ReturnType<typeof readiness>|undefined
+app.get('/ready',async()=>{
+  ensure(!draining&&trackingReady(),503,'Service unavailable')
+  checking??=readiness().finally(()=>{checking=undefined})
+  const result=await checking
+  ensure(!draining&&trackingReady(),503,'Service unavailable')
+  return result
 })
 const obj=(properties:Record<string,unknown>,required=Object.keys(properties))=>
   ({type:'object',properties,required,additionalProperties:false})

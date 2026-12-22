@@ -2,6 +2,8 @@ name: Tomato CI
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  COMPOSE_PROJECT_NAME: tomato_ci_${{ github.run_id }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -24,6 +26,10 @@ jobs:
           id=$("${stack[@]}" ps -q evaluation)
           "${stack[@]}" stop evaluation
           test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0
+          "${stack[@]}" logs evaluation | grep 'Schema startup migrated'
+          "${stack[@]}" up -d --wait --wait-timeout 90 evaluation
+          "${stack[@]}" logs evaluation | grep 'Schema startup verified'
+          "${stack[@]}" stop evaluation
           "${stack[@]}" rm -f evaluation
       - run: docker compose up -d --build --scale worker=2 --wait --wait-timeout 90
       - run: docker compose run --rm --no-deps migrate
@@ -31,6 +37,8 @@ jobs:
         run: docker compose run --rm --no-deps migrate npx --no-install prisma migrate status
       - name: Install test-only booking history
         run: docker compose exec -T postgres psql -U tomato -d tomato -v ON_ERROR_STOP=1 < test/audit.sql
+      - name: Measure idle SQL and test lost notifications, slot release and Redis loss
+        run: node --test test/idle.mjs
       - name: Run local dashboard delivery against the stack
         run: |
           docker compose -f compose.yaml -f compose.local.yaml up -d --no-deps --wait demo

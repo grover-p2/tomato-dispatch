@@ -1,3 +1,4 @@
+import {signal} from './signals.js'
 import {getOrder,tx,type Client} from './db.js'
 import {ensure,transition,type User,type Point,type State} from './domain.js'
 
@@ -43,18 +44,23 @@ export async function create(u:User,key:string,b:Create){
   })
 }
 export async function change(u:User,id:string,to:State){
-  return tx(async c=>{
+  const result=await tx(async c=>{
     const o=await getOrder(id,c)
     transition(o,u,to)
     if(o.rider_id)await c.query('SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE',[o.rider_id])
     await c.query('UPDATE orders SET status=$2,updated_at=clock_timestamp() WHERE id=$1',[id,to])
+    let released=false
     if(to==='CANCELLED'||to==='DELIVERED'){
       await c.query('DELETE FROM dispatch_jobs WHERE order_id=$1',[id])
-      await c.query(`UPDATE offers SET state=$2 WHERE order_id=$1 AND state IN ('PENDING','ACCEPTED')`,
+      const freed=await c.query(`UPDATE offers SET state=$2 WHERE order_id=$1 AND state IN ('PENDING','ACCEPTED')`,
         [id,to==='DELIVERED'?'COMPLETED':'CANCELLED'])
+      released=freed.rowCount===1
     }
-    return getOrder(id,c)
+    return {order:await getOrder(id,c),released}
   })
+  if(to==='READY')signal('ready')
+  if(result.released)signal('capacity')
+  return result.order
 }
 
 

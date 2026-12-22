@@ -1,4 +1,5 @@
 import {createServer} from 'node:http'
+import {channel,RelayWake} from './signals.js'
 import {relayReady} from './outbox.js'
 import {Queue,Worker} from 'bullmq'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -18,7 +19,14 @@ worker.on('failed',(job,e)=>{
 })
 worker.on('error',e=>console.error('Worker',e.message))
 queue.on('error',e=>console.error('Queue',e.message))
-await Promise.all([worker.waitUntilReady(),queue.waitUntilReady()])
+const wake=new RelayWake()
+const hints=redis.duplicate({connectionName:'tomato-relay',enableOfflineQueue:true})
+hints.on('error',()=>console.warn('Dispatch subscription unavailable, using SQL fallback'))
+hints.on('message',(_,reason)=>wake.pulse(reason==='capacity'))
+// On reconnect, reconcile even if no notification survived the disconnect.
+hints.on('ready',()=>wake.pulse())
+await Promise.all([worker.waitUntilReady(),queue.waitUntilReady(),
+  hints.subscribe(channel)])
 let running=true
 let lastSuccess=0
 const probe=createServer((req,res)=>{
@@ -29,19 +37,19 @@ probe.listen(9091,'127.0.0.1')
 function stop(){
   if(!running)return
   running=false
+  wake.pulse()
   probe.close()
   setTimeout(()=>process.exit(1),25000).unref()
   void worker.pause(true).catch(()=>console.error('Worker pause failed'))
 }
 for(const signal of ['SIGINT','SIGTERM']) process.on(signal,stop)
 let cleaned=0
-let lastWork=Date.now()
 while(running){
   try{
-    await relayReady()
-    const jobs=await lease()
+    const capacity=wake.take()
+    const {due,active}=await relayReady()
+    const jobs=due||(capacity&&active)?await lease(capacity):[]
     if(jobs.length){
-      lastWork=Date.now()
       const ranked=await regionalJobs(jobs)
       await queue.addBulk(ranked.map(job=>({name:'offer',data:job,
         opts:{removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
@@ -52,11 +60,14 @@ while(running){
       cleaned=Date.now()
     }
     lastSuccess=Date.now()
-    // Limit cross-provider database traffic when the fleet has been idle.
-    const interval=Date.now()-lastWork>30000?1000:100
-    await sleep(jobs.length===64?10:interval)
+    // Coalesce bursts. Bound recovery after a crash between COMMIT and publish.
+    // Even a silent fleet receives regular database and heartbeat checks.
+    if(!running)break
+    if(jobs.length===64)await sleep(10)
+    else await wake.wait(active||due?100:4000)
   }catch(e){console.error('Relay failed',e);await sleep(500)}
 }
+hints.disconnect()
 await worker.close()
 await queue.close()
 await redis.quit()
