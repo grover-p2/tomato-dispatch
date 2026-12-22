@@ -156,9 +156,9 @@ Both runs had zero duplicate assignments and zero observed capacity violations. 
 Use application/json and Authorization: Bearer TOKEN on protected calls. Successful orders include id, total, status, paid, rider_id, location and eta_seconds. IDs are UUIDs. Use decimal coordinates within Redis GEO bounds. Money is a positive integer in minor units. Error example — `{"error":{"code":409,"message":"Offer expired or closed"}}`.
 
 1. POST /api/eval/actors without auth using `{"riders":2,"restaurants":1,"customers":1,"near":{"lat":28.61,"lng":77.21},"rider_capacity":2}`. Each array contains id and token. Riders also include capacity.
-2. POST /api/riders/:id/location as each rider using `{"lat":28.611,"lng":77.21}` every five seconds. No dispatch eligibility until the first ping. A location TTL of 60 seconds determines availability.
+2. POST /api/riders/:id/location as each rider using `{"lat":28.611,"lng":77.21}` every five seconds. No dispatch eligibility until the first ping. Availability ends 60 seconds after observation or receipt, whichever comes first.
 3. POST /api/orders as the customer with an Idempotency-Key header and `{"restaurant_id":"SHOP_UUID","total":12500,"delivery_location":{"lat":28.63,"lng":77.24}}`. Omit delivery_location to use the customer's coordinates. A matching retry returns 200, a fresh order 201 and a changed request under the same key 409.
-4. POST /api/payments/webhook without JWT using the signed raw body. See [the signing helper](scripts/client.mjs). The timestamp must be within five minutes. Amount must match. Both event and order are unique. A repeated signed event with identical payment data returns 200 and duplicate=true, without another payment or notification. Event ID conflicts or a second payment for an already paid order return 409.
+4. POST /api/payments/webhook without JWT using the signed raw body. See [the signing helper](scripts/client.mjs). The timestamp must be within five minutes. Amount must match. Both event and order are unique. The receipt only contains id, status, total, paid, updated_at and duplicate. A repeated signed event with identical payment data returns 200 and duplicate=true, without another payment or notification. Event ID conflicts or a second payment for an already paid order return 409.
 5. POST /api/orders/:id/status as the restaurant with `{"status":"ACCEPTED"}` followed by READY. Payment unlocks acceptance. READY and its outbox event commit together. The worker creates the dispatch schedule.
 6. GET /api/riders/:id/offers as the rider. POST /api/riders/:id/offers/:offerId/accept with {} or an empty request without Content-Type. The order stays READY with rider_id assigned. GET /api/riders/:id/route returns suggested stops.
 7. The assigned rider posts PICKED_UP, then DELIVERED. GET /api/orders/:id is available to participants and admins. Customers may cancel PLACED orders, restaurants through ACCEPTED and admins through READY. Send CANCELLED to the status endpoint.
@@ -280,7 +280,7 @@ For larger deployments monitor Redis command latency, memory, API CPU, database 
 
 ### Order ownership and cancellation
 
-Only a CUSTOMER can create an order. Read access is scoped to the owning customer, owning restaurant, assigned rider and admins. Tracking and support require the owning customer. All order snapshots include id, status and total. A forbidden actor gets 403. An invalid transition or closed cancellation window gets 409. Unknown status values get 400.
+Only a CUSTOMER can create an order. Read access is scoped to the owning customer, owning restaurant, assigned rider and admins. Cancellation revokes rider access. Tracking and support require the owning customer. All order snapshots include id, status and total. A forbidden actor gets 403. An invalid transition or closed cancellation window gets 409. Unknown status values get 400.
 
 | Current state | Who can advance it | Next state | Who can cancel |
 |---|---|---|---|
@@ -354,7 +354,7 @@ data: {"id":"3470bf5f-0101-4805-9f0c-47cbb6d23762","status":"PICKED_UP","total":
 
 ETA is remaining seconds. Each leg uses Haversine distance × 1.25 for road detours at 20 km/h, rounded up to whole seconds. This estimates travel from coordinates. It does not use a street network, traffic or actual navigation instructions.
 
-Before assignment the estimate includes the restaurant-to-customer leg, two pickup minutes, and 12 minutes of preparation for PLACED or eight for ACCEPTED. With an assigned rider, READY includes rider to restaurant, pickup time and onward delivery. PICKED_UP removes that restaurant stop. On batched routes the estimate can include intervening stops but the stream exposes only this order's ETA.
+Before payment the ETA is unavailable. After payment and before assignment the estimate includes the restaurant-to-customer leg, two pickup minutes, and 12 minutes of preparation for PLACED or eight for ACCEPTED. With an assigned rider, READY includes rider to restaurant, pickup time and onward delivery. PICKED_UP removes that restaurant stop. On batched routes the estimate can include intervening stops but the stream exposes only this order's ETA.
 
 Run `node --test test/reconnect.mjs` for the reader. On a fresh disposable Compose stack with evaluation enabled, run `node --test test/tracking.mjs` for the HTTP flow. CI connects to a second API through SECOND_API, supplies ADMIN_TOKEN to verify denial, and runs the real 60-second silence test alongside it.
 
@@ -364,7 +364,7 @@ A rider can POST an empty JSON object to `/api/riders/:id/offers/:offerId/reject
 
 ### Dispatch guarantees and recovery
 
-Every mutation locks its order first. Dispatch and acceptance lock the schedule and existing offer, then serialize route decisions on the rider row. A new reservation locks a physical slot as well. Assigned status changes lock their rider before changing the route. The relay takes short schedule locks in a separate transaction. A job carries a fresh lease UUID. After locking the order the worker validates the UUID under a schedule lock. Once another publication replaces it or the transaction clears it, duplicate jobs cannot change the booking.
+Every mutation locks its order first. Dispatch and acceptance lock the schedule and existing offer, then serialize route decisions on the rider row. A new reservation locks a physical slot as well. Assigned status changes lock their rider before changing the route. The relay takes short schedule locks in a separate transaction. A job carries a decision UUID shared by republications of the same unfinished attempt. After locking the order the worker validates the UUID under a schedule lock. Once a decision commits or the attempt is abandoned, the token clears and duplicate jobs cannot change the booking.
 
 - Every PENDING or ACCEPTED booking owns a real numbered slot. The composite foreign key and partial unique index prevent sharing it. Load must be below capacity to reserve and can equal capacity afterward. Delivery and cancellation transition the same row out of the live index. There is no counter to decrement twice.
 - Acceptance updates the booking and order and deletes the schedule atomically. A deferred [consistency check](prisma/migrations/20261221000300_dispatch_guards/migration.sql) verifies their final state. The database compares the deadline at the acceptance write after acquiring locks. A delayed cleanup cannot extend it.
@@ -442,7 +442,7 @@ A single Redis script increments and expires the counter for the verified JWT su
 | GET track | 120 connection attempts per customer. Stream events are unmetered |
 | POST support/ask | 60 per customer |
 | Other authenticated routes | 1,200 per user per method and route |
-| POST eval/actors | 600 per source IP |
+| POST eval/actors | 600 requests and 60,000 provisioning units per source IP (one per request, actor and slot) |
 | POST payments/webhook | 6,000 per source IP. Raw-body signature checks still apply |
 
 Public limits use the direct peer address. Account for shared proxy addresses when deploying. Fixed windows allow bursts across boundaries. Use the normal actor batch endpoint for evaluation and avoid exposing evaluation mode on production data.

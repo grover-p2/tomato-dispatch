@@ -214,12 +214,14 @@ test('a cancelled booking no longer grants rider access',async()=>{
 })
 test('an aged GPS observation expires from discovery when it expires from tracking',async()=>{
   const here={lat:19,lng:77}
-  await ping(stranger,here)
-  const result=await ping(rider,{...here,timestamp:Date.now()-57000})
+  const {riders:[sample,observer]}=await api('/eval/actors',null,
+    {near:here,riders:2,restaurants:0,customers:0,rider_capacity:1})
+  await ping(observer,here)
+  const result=await ping(sample,{...here,timestamp:Date.now()-57000})
   assert.ok(result.applied)
   await sleep(3300)
-  assert.equal((await api('/riders/'+rider.id+'/route',rider)).location,null)
-  assert.deepEqual((await api('/riders/'+stranger.id+'/nearby?radius_km=1',stranger)).riders,[])
+  assert.equal((await api('/riders/'+sample.id+'/route',sample)).location,null)
+  assert.deepEqual((await api('/riders/'+observer.id+'/nearby?radius_km=1',observer)).riders,[])
 })
 
 test('provider event IDs must be valid PostgreSQL text',async()=>{
