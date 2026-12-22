@@ -56,11 +56,11 @@ function database(ids){
     firstOfferOver5s:rows.filter(r=>r.dispatch>5000).length,
     firstOfferOver30s:rows.filter(r=>r.dispatch>30000).length,
     dbDoubleAssignments:rows.filter(x=>x.wins>1).length,dbCapacityViolations:sum('violations'),
-    peakReservedAndAssigned:Math.max(...rows.map(x=>x.peak)),expired:sum('expired'),rejected:sum('rejected')}
+    peakReservedAndAssigned:Math.max(...rows.map(x=>x.peak)),expired:sum('expired'),cancelledOffers:sum('rejected')}
 }
 
 const sse=[],gps=[],moves=new Map(),orders=new Map(),assigned=new Set(),delivered=new Set(),loads=new Map()
-let doubles=0,violations=0,peak=0,waves=0,rejected=0,ignored,streams=0
+let doubles=0,violations=0,peak=0,waves=0,rejected=0,withdrawals=0,ignored,streams=0
 async function subscribe([o,r]){
   const res=await request('/orders/'+o.id+'/track',orders.get(o.id).customer,undefined,{},true)
   assert.equal(res.status,200)
@@ -173,7 +173,15 @@ async function simulate(){
             assert.equal(result.rejected,true)
             continue
           }
-          const o=await api(claim(r,f),r,{})
+          const accepted=await request(claim(r,f),r,{})
+          // A different pickup can invalidate the original detour. Keep polling
+          // the unassigned order and verify the cancelled reservation in SQL.
+          if(accepted.code===409&&accepted.data.error?.message==='Route changed, offer withdrawn'){
+            withdrawals++
+            continue
+          }
+          assert.equal(accepted.code,200,JSON.stringify(accepted.data.error))
+          const o=accepted.data
           assert.equal(o.rider_id,r.id)
           assert.equal(o.id,f.order_id)
           if(assigned.has(o.id))doubles++
@@ -200,6 +208,7 @@ async function simulate(){
   const report={orders:count,riders:riders.length,elapsedMs:round(elapsed),uniqueAssignments:assigned.size,
     assignmentSuccessPct:round(100*assigned.size/count),delivered:delivered.size,doubleAssignments:doubles,
     capacityViolations:violations,peakAssigned:peak,rejections:rejected,ignoredOffers:ignored?1:0,
+    routeWithdrawals:withdrawals,unexpectedErrors:metrics.errors-withdrawals,
     apiRequests:metrics.requests,apiErrors:metrics.errors,apiErrorPct:round(100*metrics.errors/metrics.requests),
     waves,gpsPerSecond:round(gps.length*1000/elapsed),gpsMs:distribution(gps),
     simultaneousStreams:streams,sseGpsMs:distribution(sse),
@@ -208,10 +217,11 @@ async function simulate(){
   assert.equal(rejected,rejectCount)
   if(process.env.QA_DB==='1'){
     assert.equal(db.expired,ignoreCount)
-    assert.equal(db.rejected,rejectCount)
+    assert.equal(db.cancelledOffers,rejectCount+withdrawals)
     assert.equal(db.dbCapacityViolations+db.dbDoubleAssignments,0)
   }
-  assert.equal(doubles+violations+metrics.errors,0)
+  assert.equal(doubles+violations,0)
+  assert.equal(metrics.errors,withdrawals)
   assert.ok(elapsed<120000&&assigned.size===count&&delivered.size===count)
 }
 try{await simulate()}catch(e){console.error('Aborted run',metrics);throw e}
