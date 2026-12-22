@@ -191,3 +191,108 @@ test('cancellation windows, pending offer cleanup and assigned capacity release'
     }
   }
 })
+
+test('signed receipts never expose customer or courier records, even on replay',async()=>{
+  const o=await place(customer,shop)
+  const raw=event(o)
+  const first=await hook(raw)
+  const second=await hook(raw)
+  for(const r of [first,second]){
+    assert.equal(r.code,200)
+    assert.deepEqual(Object.keys(r.data).sort(),['duplicate','id','paid','status','total','updated_at'])
+  }
+})
+test('a cancelled booking no longer grants rider access',async()=>{
+  if(!admin)return
+  await ping(rider,near)
+  const o=await paid()
+  await advance(o,shop,'ACCEPTED')
+  await advance(o,shop,'READY')
+  await api(claim(rider,await offer(o)),rider,{})
+  await advance(o,admin,'CANCELLED')
+  assert.equal((await request(path(o),rider)).code,403)
+})
+test('an aged GPS observation expires from discovery when it expires from tracking',async()=>{
+  const here={lat:19,lng:77}
+  const {riders:[sample,observer]}=await api('/eval/actors',null,
+    {near:here,riders:2,restaurants:0,customers:0,rider_capacity:1})
+  await ping(observer,here)
+  const result=await ping(sample,{...here,timestamp:Date.now()-57000})
+  assert.ok(result.applied)
+  await sleep(3300)
+  assert.equal((await api('/riders/'+sample.id+'/route',sample)).location,null)
+  assert.deepEqual((await api('/riders/'+observer.id+'/nearby?radius_km=1',observer)).riders,[])
+})
+
+test('provider event IDs must be valid PostgreSQL text',async()=>{
+  const o=await place(customer,shop)
+  const raw=JSON.stringify({...JSON.parse(event(o)),id:'bad\u0000id'})
+  assert.equal((await hook(raw)).code,400)
+  assert.equal((await read(o)).paid,false)
+  assert.equal((await read(o)).eta_seconds,null)
+})
+
+// Disposable Compose stack only. Includes worker shutdown and isolated fault injection.
+import {execFileSync,execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+
+import {ready,status} from '../scripts/client.mjs'
+
+const docker=(...args)=>execFileSync('docker',['compose',...args],{encoding:'utf8',timeout:30000}).trim()
+const sql=q=>docker('exec','-T','postgres','psql','-U','tomato','-d','tomato','-qAt','-v','ON_ERROR_STOP=1','-c',q)
+const uuid=id=>{assert.match(id,/^[a-f0-9-]{36}$/);return "'"+id+"'"}
+async function actors(lat,n,capacity=1){
+  const near={lat,lng:75}
+  const {riders,customers:[c],restaurants:[s]}=await api('/eval/actors',null,
+    {near,riders:n,customers:1,restaurants:1,rider_capacity:capacity})
+  return {near,riders,c,s}
+}
+async function until(fn,timeout=12000){
+  const start=Date.now()
+  do{
+    const result=await fn()
+    if(result)return result
+    await sleep(120)
+  }while(Date.now()-start<timeout)
+  assert.fail('Condition did not become true within '+timeout+' ms')
+}
+
+test('slot provisioning waits for a concurrent capacity reduction',async()=>{
+  const {riders:[r]}=await actors(59,1,2)
+  const id=uuid(r.id)
+  sql('DELETE FROM rider_slots WHERE rider_id='+id+' AND slot=2')
+  const change=promisify(execFile)('docker',['compose','exec','-T','postgres','psql',
+    '-U','tomato','-d','tomato','-v','ON_ERROR_STOP=1','-c',
+    'BEGIN; UPDATE actors SET capacity=1 WHERE id='+id+'; SELECT pg_sleep(2); COMMIT'])
+  await until(()=>sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep' AND query LIKE 'BEGIN; UPDATE actors%'")==='1')
+  assert.throws(()=>sql('INSERT INTO rider_slots VALUES ('+id+',2)'),/Invalid rider slot/)
+  await change
+  assert.equal(sql('SELECT count(*) FROM rider_slots WHERE rider_id='+id),'1')
+})
+
+test('a queue delay longer than the relay lease does not starve valid work',async()=>{
+  const {near,riders:[r],c,s}=await actors(60,1)
+  docker('stop','-t','5','worker')
+  try{
+    await ping(r,near)
+    const o=await ready(c,s)
+    const id=uuid(o.id)
+    const token=sql("INSERT INTO dispatch_jobs(order_id,due_at,lease_id,lease_until) VALUES ("+id+",'epoch',gen_random_uuid(),now()-interval '1 second') RETURNING lease_id")
+    uuid(token)
+    const job=JSON.stringify({order_id:o.id,lease_id:token,radius:5})
+    docker('exec','-T','api','node','--input-type=module','-e',`
+      import {lease,dispatch} from './dist/src/dispatch.js'
+      import {redis} from './dist/src/geo.js'
+      import {once} from 'node:events'
+      import assert from 'node:assert/strict'
+      if(redis.status!=='ready')await once(redis,'ready')
+      const original=${job}
+      assert.ok((await lease()).some(j=>j.order_id===original.order_id))
+      await dispatch(original)
+      await dispatch(original)
+      process.exit(0)
+    `)
+    assert.equal(sql('SELECT count(*) FROM offers WHERE order_id='+id),'1')
+    await status(o,admin,'CANCELLED')
+  }finally{docker('start','worker')}
+})
