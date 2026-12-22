@@ -36,7 +36,7 @@ app.get('/health',async()=>({ok:true}))
 // Concurrent probes share only an in-flight check, never a cached green result.
 async function readiness(){
   const [db,cache,worker]=await Promise.allSettled([
-    pool.query('SELECT j.lease_id,j.last_empty_at,j.last_full_at,f.expired_at,f.radius_km FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
+    pool.query('SELECT j.lease_id,j.last_empty_at,j.last_full_at,j.last_incompatible_at,f.expired_at,f.radius_km FROM dispatch_jobs j,order_outbox,order_history,offers f LIMIT 0'),redis.ping(),redis.get('worker:alive')])
   const checks={postgres:db.status==='fulfilled',redis:cache.status==='fulfilled'&&cache.value==='PONG',
     worker:worker.status==='fulfilled'&&worker.value==='1'}
   ensure(Object.values(checks).every(Boolean),503,'Dependency unavailable')
@@ -161,7 +161,7 @@ await app.register(async api=>{
   api.get('/ops/dispatch',{schema:{...secure,summary:'Admin • unassigned READY age and recent capacity pressure',
     response:{200:obj({unassigned_ready:{type:'integer'},pending_offers:{type:'integer'},
       oldest_ready_seconds:{type:'number'},waiting_over_5s:{type:'integer'},waiting_over_30s:{type:'integer'},
-      no_nearby_riders:{type:'integer'},capacity_blocked:{type:'integer'}})}}},async req=>{
+      no_nearby_riders:{type:'integer'},capacity_blocked:{type:'integer'},route_incompatible:{type:'integer'}})}}},async req=>{
     requireRole(req.user,'ADMIN')
     return dispatchMetrics()
   })

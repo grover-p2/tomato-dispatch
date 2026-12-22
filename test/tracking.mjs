@@ -71,6 +71,8 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
     do{state=await stream.next();assert.ok(state?.status)}while(state.status!=='READY')
     assert.ok(Date.now()-changedAt<3000)
     assert.equal(state.rider_id,null)
+    assert.equal(state.eta_seconds,null)
+    assert.equal(state.eta_source,null)
     await accept(a,o)
     const assigned=await stream.next()
     assert.equal(assigned.rider_id,a.id)

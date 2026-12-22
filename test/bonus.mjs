@@ -158,3 +158,99 @@ test('rider movement between offer and acceptance rechecks the detour',{skip:!en
   await status(first,a,'DELIVERED')
   await cancel([second])
 })
+
+test('a lone aging order expands only when enabled, with a hard distance ceiling',async()=>{
+  const {riders:[outer,beyond],order}=await actors(18,1,2)
+  await ping(outer,at(18,.06))
+  await ping(beyond,at(18,.075))
+  const o=await order(.01)
+  await sleep(2000)
+  assert.deepEqual(await inbox(outer),[])
+  await sleep(4100)
+  if(enabled)await find([outer],o)
+  else assert.deepEqual(await inbox(outer),[])
+  assert.deepEqual(await inbox(beyond),[])
+  await cancel([o])
+})
+
+test('three staggered older requests and three new arrivals share six outer riders',{skip:!enabled},async()=>{
+  const {riders,order}=await actors(19,1,6)
+  await Promise.all(riders.map((r,i)=>ping(r,at(19,.0605+.0008*i))))
+  const older=[]
+  for(let i=0;i<3;i++){older.push(await order(.01));await sleep(130)}
+  assert.ok((await Promise.all(riders.map(inbox))).every(xs=>xs.length===0))
+  const start=Date.now()
+  const fourth=await order(.01)
+  for(const o of older){
+    const {r,f}=await find(riders,o)
+    await api(claim(r,f),r,{})
+  }
+  // Outstanding demand is below four. The regional hold must cover new arrivals.
+  const newer=[fourth]
+  for(let i=0;i<2;i++){await sleep(200);newer.push(await order(.01))}
+  for(const o of newer){
+    const {r,f}=await find(riders,o)
+    await api(claim(r,f),r,{})
+  }
+  const elapsed=Date.now()-start
+  const orders=[...older,...newer]
+  assert.ok(elapsed<4800,'expected a shared surge window before age expansion')
+  const assigned=await Promise.all(riders.map(trip))
+  assert.ok(assigned.every(x=>x.stops.length===2))
+  result('staggered',{orders:orders.length,elapsed})
+  await cancel(orders)
+})
+
+test('a new arrival cannot take the only expanded slot ahead of three older searches',{skip:!enabled},async()=>{
+  const {riders:[outer],order}=await actors(20,1,1)
+  await ping(outer,at(20,.06))
+  const previous=await Promise.all([order(.01),order(.01),order(.01)])
+  await sleep(350)
+  const latest=await order(.01)
+  for(let i=0;i<35&&!(await inbox(outer)).length;i++)await sleep(80)
+  const [winner]=await inbox(outer)
+  assert.ok(winner&&previous.some(o=>o.id===winner.order_id))
+  await cancel([...previous,latest])
+})
+
+test('free but incompatible slots do not suppress outer riders or produce a false ETA',{skip:!enabled},async()=>{
+  const {riders,order,c}=await actors(21,2,4)
+  const {riders:outer}=await actors(21,1,2)
+  const held=[]
+  for(const [i,r] of riders.entries()){
+    await ping(r,at(21,.004-.001*i))
+    const o=await order(.04)
+    await api(claim(r,(await find([r],o)).f),r,{})
+    held.push(o)
+  }
+  const blocked=[]
+  const start=Date.now()
+  for(let i=0;i<4;i++){blocked.push(await order(-.04));await sleep(55)}
+  let metrics
+  for(let i=0;i<36;i++){
+    metrics=await api('/ops/dispatch',admin)
+    if(metrics.route_incompatible>=4)break
+    await sleep(80)
+  }
+  assert.ok(metrics.route_incompatible>=4,JSON.stringify(metrics))
+  const evidence=await api('/support/ask',c,{order_id:blocked[0].id,question:'Why is it late?'})
+  assert.equal(evidence.delay_reason,'RIDER_UNAVAILABLE')
+  assert.equal(evidence.eta_seconds,null)
+  assert.doesNotMatch(evidence.answer,/no online riders|estimated arrival/i)
+  await Promise.all(outer.map((r,i)=>ping(r,at(21,.06+i*.002))))
+  let offers
+  for(let i=0;i<35;i++){
+    offers=await Promise.all(outer.map(inbox))
+    if(offers.every(xs=>xs.length===1))break
+    await sleep(70)
+  }
+  const elapsed=Date.now()-start
+  assert.ok(elapsed<4900,'route evidence should expand before the age threshold')
+  assert.equal(new Set(offers.flat().map(x=>x.order_id)).size,2)
+  for(const [i,r] of outer.entries()){
+    const accepted=await api(claim(r,offers[i][0]),r,{})
+    assert.ok(accepted.eta_seconds>0)
+  }
+  result('routePressure',{incompatible:metrics.route_incompatible,outerOffers:offers.flat().length,elapsed})
+  await cancel([...held,...blocked])
+})

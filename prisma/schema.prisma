@@ -85,6 +85,7 @@ model DispatchJob {
   orderId    String   @id @map("order_id") @db.Uuid
   dueAt      DateTime @default(now()) @map("due_at") @db.Timestamptz(6)
   leaseId    String?  @map("lease_id") @db.Uuid
+  lastIncompatibleAt DateTime? @map("last_incompatible_at") @db.Timestamptz(6)
   lastFullAt DateTime? @map("last_full_at") @db.Timestamptz(6)
   lastEmptyAt DateTime? @map("last_empty_at") @db.Timestamptz(6)
   failures   Int      @default(0)

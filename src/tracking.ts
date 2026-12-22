@@ -18,7 +18,7 @@ export async function snapshot(o:Order){
   const estimate=travel(distance(shop(o),o))+120+(o.status==='PLACED'?720:o.status==='ACCEPTED'?480:0)
   const drop=trip?.stops.find(s=>s.order_id===o.id&&s.action==='DROPOFF')
   return {...info,delivery_location:{lat,lng},location:drop?trip?.location??null:null,
-    eta_seconds:active?(o.rider_id?drop?.eta_seconds??null:o.paid?estimate:null):o.status==='DELIVERED'?0:null}
+    eta_seconds:active?(o.rider_id?drop?.eta_seconds??null:o.paid&&o.status!=='READY'?estimate:null):o.status==='DELIVERED'?0:null}
 }
 export type Snapshot=Awaited<ReturnType<typeof snapshot>>
 type Listener={id:string,rider:string|null,refresh:()=>void,close:()=>void}

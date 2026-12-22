@@ -84,3 +84,13 @@ export function surgeRadius(demand:number,free:number,normal:number,expanded:num
     minDemand:number,ratio:number){
   return demand>=minDemand&&demand>free&&demand>=free*ratio?expanded:normal
 }
+
+// The cell's slot count is only an upper bound. A failed route search is
+// stronger evidence for that order. Waiting time is measured from READY.
+export function searchRadius(job:{age_ms:number,route_blocked:boolean,retried:boolean},
+    normal:number,maximum:number,hot:boolean,olderWaiting:boolean){
+  if(job.age_ms>=5000||job.route_blocked)return maximum
+  // A new arrival can still use a local slot. Give previous searches one
+  // turn at the wider fleet before a newcomer competes for those riders.
+  return hot&&(!olderWaiting||job.retried)?maximum:normal
+}

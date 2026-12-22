@@ -66,6 +66,10 @@ test('scoped function calls, payment, injection, outages, recorded pickup and ET
     await sleep(150)
   }
   assert.equal(delayed.delay_reason,'RIDER_UNAVAILABLE')
+  assert.equal(delayed.eta_seconds,null)
+  assert.match(delayed.answer,/looking for a delivery partner/)
+  assert.doesNotMatch(delayed.answer,/estimated arrival|\d+ min/i)
+  assert.equal((await api('/orders/'+o.id,c)).eta_seconds,null)
   if(process.env.ADMIN_TOKEN){
     const ops=await api('/ops/delays',{token:process.env.ADMIN_TOKEN})
     assert.equal(ops.orders.find(x=>x.order_id===o.id)?.delay_reason,delayed.delay_reason)

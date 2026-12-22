@@ -12,7 +12,11 @@ const evidence=`
   EXISTS(SELECT 1 FROM offers f WHERE f.order_id=o.id AND f.state='EXPIRED'
          AND f.expired_at>=f.expires_at) AS timed_out,
   EXISTS(SELECT 1 FROM dispatch_jobs j WHERE j.order_id=o.id
-         AND j.last_empty_at>=now()-interval '5 seconds') AS empty_search`
+         AND j.last_empty_at>=now()-interval '5 seconds') AS empty_search,
+  EXISTS(SELECT 1 FROM dispatch_jobs j WHERE j.order_id=o.id
+         AND j.last_full_at>=now()-interval '5 seconds') AS no_capacity,
+  EXISTS(SELECT 1 FROM dispatch_jobs j WHERE j.order_id=o.id
+         AND j.last_incompatible_at>=now()-interval '5 seconds') AS route_blocked`
 
 async function offline(ids:string[]){
   const result=new Set<string>()
@@ -94,7 +98,9 @@ export async function ask(user:User,id:string,q:string){
   else if(!closed&&!details.paid)parts.push(reasons.PAYMENT_PENDING)
 
   if(!closed){
-    if(eta===null)parts.push('An arrival estimate is unavailable.')
+    if(status==='READY'&&!assigned)
+      parts.push("Your food is ready. We're looking for a delivery partner. The arrival estimate will update once a rider is assigned and shares a fresh location.")
+    else if(eta===null)parts.push('An arrival estimate is unavailable.')
     else if(eta<60)parts.push('Estimated arrival is under one minute away.')
     else parts.push('Estimated arrival in about '+Math.ceil(eta/60)+' min.')
   }
