@@ -1,0 +1,26 @@
+name: Repository history check
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan all fetched branches and tags without printing secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          echo "Reachable commits $(git rev-list --all --count)"
+          echo "Remote refs $(git for-each-ref --format='%(refname)' refs/remotes/ | wc -l)"
+          echo "Tags $(git tag --list | wc -l)"
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.24.2
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --log-opts="--all --full-history" .
+          echo "History scan passed"
