@@ -12,8 +12,8 @@ async function setup(point=near){
     delivery_location:{lat:46.02,lng:75}},{'Idempotency-Key':randomUUID()})
   return {c,d,s,a,b,o:await create(c),other:await create(d)}
 }
-async function open(o,user,expected=200,origin=remote){
-  const res=await fetch(origin+'/api/orders/'+o.id+'/track',{
+async function open(o,user,expected=200,origin=remote,pathId=o.id){
+  const res=await fetch(origin+'/api/orders/'+pathId+'/track',{
     headers:user?{Authorization:'Bearer '+user.token,Accept:'text/event-stream'}:{},
     signal:AbortSignal.timeout(45000)})
   assert.equal(res.status,expected)
@@ -55,7 +55,7 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
   for(const user of [d,s,a,...(process.env.ADMIN_TOKEN?[{token:process.env.ADMIN_TOKEN}]:[])])
     await open(o,user,403)
   const start=Date.now()
-  const stream=await open(o,c)
+  const stream=await open(o,c,200,remote,o.id.toUpperCase())
   try{
     const first=await stream.next()
     assert.equal(first.status,'PLACED')
@@ -63,9 +63,11 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
     assert.ok(Date.now()-start<2500)
     await status(other,d,'CANCELLED')
     await ping(a,{lat:45.99,lng:75})
+    const changedAt=Date.now()
     await ready(c,s,o)
     let state
     do{state=await stream.next();assert.ok(state?.status)}while(state.status!=='READY')
+    assert.ok(Date.now()-changedAt<3000)
     assert.equal(state.rider_id,null)
     await accept(a,o)
     const assigned=await stream.next()
@@ -107,7 +109,7 @@ test('customer-only tracking, cross-API status and GPS, ETA legs, reconnect and 
 test('heartbeat, stale observation, recovery, and privacy on a shared rider',async()=>{
   const near={lat:47,lng:75}
   const {c,d,s,a,o,other}=await setup(near)
-  // Observation expires before the presence key. No further ping until expiry.
+  // The buffered observation has 25 seconds of freshness. No further ping until expiry.
   const observed=Date.now()-35000
   await ping(a,{...near,timestamp:observed})
   await ready(c,s,o)

@@ -7,15 +7,15 @@ type Lease={order_id:string,lease_id:string}
 export type RegionalLease=Lease & {lat:number,lng:number}
 export type DispatchJob=Lease & {radius:number}
 
-// A lease identifies one publication attempt, not an assignment. Reclaiming
-// a due row invalidates older queue deliveries, including delayed retries.
+// A token fences one decision. Re-publishing after a slow queue must not
+// invalidate the original delivery. schedule, rejection and exhaustion rotate it.
 export async function lease(){
   const {rows}=await pool.query<RegionalLease>(`
     WITH chosen AS (
       SELECT order_id FROM dispatch_jobs WHERE due_at<=now() AND lease_until<=now()
       ORDER BY due_at,order_id LIMIT 64 FOR UPDATE SKIP LOCKED
     ), claimed AS (
-    UPDATE dispatch_jobs j SET lease_until=now()+interval '5 seconds',lease_id=gen_random_uuid()
+    UPDATE dispatch_jobs j SET lease_until=now()+interval '5 seconds',lease_id=COALESCE(j.lease_id,gen_random_uuid())
     FROM chosen WHERE chosen.order_id=j.order_id RETURNING j.order_id,j.lease_id)
     SELECT c.*,d.shop_lat lat,d.shop_lng lng FROM claimed c JOIN details d ON d.id=c.order_id`)
   return rows

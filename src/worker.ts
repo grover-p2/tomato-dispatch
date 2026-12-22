@@ -44,7 +44,7 @@ while(running){
       lastWork=Date.now()
       const ranked=await regionalJobs(jobs)
       await queue.addBulk(ranked.map(job=>({name:'offer',data:job,
-        opts:{jobId:job.lease_id,removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
+        opts:{removeOnComplete:true,removeOnFail:500,attempts:3,backoff:{type:'exponential',delay:250}}})))
     }
     if(running&&Date.now()-cleaned>=1000){
       await cleanup()

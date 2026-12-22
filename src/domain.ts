@@ -13,7 +13,7 @@ export function ensure(ok:unknown,statusCode:number,message:string):asserts ok {
 export function authorize(o:Order,u:User,tracking=false){
   const customer=u.role==='CUSTOMER'&&o.customer_id===u.sub
   const restaurant=u.role==='RESTAURANT'&&o.restaurant_id===u.sub
-  const assigned=u.role==='RIDER'&&o.rider_id===u.sub
+  const assigned=u.role==='RIDER'&&o.rider_id===u.sub&&o.status!=='CANCELLED'
   ensure(u.role==='ADMIN'||customer||(!tracking&&(restaurant||assigned)),403,'Order access denied')
 }
 const next:Partial<Record<State,State>>={

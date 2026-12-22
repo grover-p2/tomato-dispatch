@@ -279,3 +279,43 @@ test('SIGKILL after dispatch COMMIT, before BullMQ acknowledgement, recovers the
     await status(o,admin,'CANCELLED')
   }finally{docker('start','worker')}
 })
+
+test('slot provisioning waits for a concurrent capacity reduction',async()=>{
+  const {riders:[r]}=await actors(59,1,2)
+  const id=uuid(r.id)
+  sql('DELETE FROM rider_slots WHERE rider_id='+id+' AND slot=2')
+  const change=promisify(execFile)('docker',['compose','exec','-T','postgres','psql',
+    '-U','tomato','-d','tomato','-v','ON_ERROR_STOP=1','-c',
+    'BEGIN; UPDATE actors SET capacity=1 WHERE id='+id+'; SELECT pg_sleep(2); COMMIT'])
+  await until(()=>sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep' AND query LIKE 'BEGIN; UPDATE actors%'")==='1')
+  assert.throws(()=>sql('INSERT INTO rider_slots VALUES ('+id+',2)'),/Invalid rider slot/)
+  await change
+  assert.equal(sql('SELECT count(*) FROM rider_slots WHERE rider_id='+id),'1')
+})
+
+test('a queue delay longer than the relay lease does not starve valid work',async()=>{
+  const {near,riders:[r],c,s}=await actors(60,1)
+  docker('stop','-t','5','worker')
+  try{
+    await ping(r,near)
+    const o=await ready(c,s)
+    const id=uuid(o.id)
+    const token=sql("INSERT INTO dispatch_jobs(order_id,due_at,lease_id,lease_until) VALUES ("+id+",'epoch',gen_random_uuid(),now()-interval '1 second') RETURNING lease_id")
+    uuid(token)
+    const job=JSON.stringify({order_id:o.id,lease_id:token,radius:5})
+    docker('exec','-T','api','node','--input-type=module','-e',`
+      import {lease,dispatch} from './dist/src/dispatch.js'
+      import {redis} from './dist/src/geo.js'
+      import {once} from 'node:events'
+      import assert from 'node:assert/strict'
+      if(redis.status!=='ready')await once(redis,'ready')
+      const original=${job}
+      assert.ok((await lease()).some(j=>j.order_id===original.order_id))
+      await dispatch(original)
+      await dispatch(original)
+      process.exit(0)
+    `)
+    assert.equal(sql('SELECT count(*) FROM offers WHERE order_id='+id),'1')
+    await status(o,admin,'CANCELLED')
+  }finally{docker('start','worker')}
+})

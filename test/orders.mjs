@@ -221,3 +221,11 @@ test('an aged GPS observation expires from discovery when it expires from tracki
   assert.equal((await api('/riders/'+rider.id+'/route',rider)).location,null)
   assert.deepEqual((await api('/riders/'+stranger.id+'/nearby?radius_km=1',stranger)).riders,[])
 })
+
+test('provider event IDs must be valid PostgreSQL text',async()=>{
+  const o=await place(customer,shop)
+  const raw=JSON.stringify({...JSON.parse(event(o)),id:'bad\u0000id'})
+  assert.equal((await hook(raw)).code,400)
+  assert.equal((await read(o)).paid,false)
+  assert.equal((await read(o)).eta_seconds,null)
+})

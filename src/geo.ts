@@ -26,10 +26,12 @@ if observed>now+5000 then return {-1,now} end
 if observed<=now-60000 or (supplied and previous and observed<=previous) then
   return {0,now}
 end
+-- A buffered sample has only the remainder of its freshness interval.
+local freshAt=math.min(now,observed)
 local point=cjson.encode({lat=tonumber(ARGV[2]),lng=tonumber(ARGV[3]),at=now,observed_at=observed})
 redis.call('GEOADD',KEYS[1],ARGV[3],ARGV[2],ARGV[1])
-redis.call('ZADD',KEYS[2],now,ARGV[1])
-redis.call('SET',KEYS[3],point,'PX',60000)
+redis.call('ZADD',KEYS[2],freshAt,ARGV[1])
+redis.call('SET',KEYS[3],point,'PX',60000-(now-freshAt))
 redis.call('SET',KEYS[5],now,'EX',86400)
 redis.call('SET',KEYS[4],math.max(previous or 0,observed),'PX',120000)
 redis.call('PUBLISH',ARGV[4],'r:'..ARGV[1])
@@ -92,13 +94,13 @@ export async function nearby(p:Point,km:number){
 }
 // Atomic one-minute windows start with the first request. Counters are shared
 // across all replicas and expire even when the client disappears.
-export async function limit(key:string,max:number){
+export async function limit(key:string,max:number,cost=1){
   if(!features.rateLimits)return
   const seconds=Number(await redis.eval(`
-    local n=redis.call('INCR',KEYS[1])
-    if n==1 then redis.call('EXPIRE',KEYS[1],60) end
+    local n=redis.call('INCRBY',KEYS[1],ARGV[2])
+    if n==tonumber(ARGV[2]) then redis.call('EXPIRE',KEYS[1],60) end
     if n>tonumber(ARGV[1]) then return math.max(1,redis.call('TTL',KEYS[1])) end
-    return 0`,1,'rate:v2:'+key,max))
+    return 0`,1,'rate:v2:'+key,max,cost))
   if(seconds>0)throw Object.assign(new Error('Rate limit exceeded'),{statusCode:429,retryAfter:seconds})
 }
 export async function notify(id:string,rider?:string|null){

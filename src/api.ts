@@ -22,6 +22,9 @@ app.setErrorHandler((err,req,reply)=>{
   reply.status(code).send({error:{code,message:code>=500?'Service unavailable':e.message}})
 })
 app.setNotFoundHandler((_,reply)=>reply.code(404).send({error:{code:404,message:'Not found'}}))
+app.addHook('preValidation',async req=>{
+  if(req.method==='POST')ensure(Object.keys(req.query as object).length===0,400,'Unexpected query parameter')
+})
 await auth(app)
 await app.register(swagger,{openapi:{info:{title:'Tomato Dispatch',version:'2.0.0'},
   components:{securitySchemes:{jwt:{type:'http',scheme:'bearer',bearerFormat:'JWT'}}}}})
@@ -78,7 +81,11 @@ if(evaluation){
       riders:{type:'array',items:obj({...identity,capacity})},
       restaurants:identities,customers:identities
     })}}
-  },async req=>seed(app,req.body))
+  },async req=>{
+    const {customers,restaurants,riders,rider_capacity}=req.body
+    await limit('eval-rows:'+req.ip,60000,1+customers+restaurants+riders*(1+rider_capacity))
+    return seed(app,req.body)
+  })
 }
 // The webhook parser sees literal bytes, before JSON decoding or schema validation.
 await app.register(async hooks=>{
@@ -96,12 +103,14 @@ await app.register(async hooks=>{
   hooks.post<{Body:Event}>('/api/payments/webhook',{onRequest:async req=>limit('webhook:'+req.ip,6000),schema:{
     summary:'Payment provider — t=seconds,v1=hex HMAC-SHA256 of timestamp.rawBody',
     headers:{type:'object',properties:{'x-signature':str},required:['x-signature']},
-    response:{200:{...orderSchema,properties:{...orderSchema.properties,duplicate:{type:'boolean'}}}},
-    body:obj({id:{...str,pattern:'\\S'},type:{type:'string',enum:['payment.succeeded']},data:obj({order_id:uuid,amount})})
+    response:{200:obj({id:uuid,status:str,total:amount,paid:{type:'boolean'},
+      updated_at:{type:'string',format:'date-time'},duplicate:{type:'boolean'}})},
+    body:obj({id:{...str,pattern:'^(?=[\\s\\S]*\\S)[^\\x00]+$'},type:{type:'string',enum:['payment.succeeded']},data:obj({order_id:uuid,amount})})
   }},async req=>{
     const {order,duplicate}=await payment(req.body)
     if(!duplicate)await notify(order.id,order.rider_id)
-    return {...await snapshot(order),duplicate}
+    const {id,status,total,paid,updated_at}=order
+    return {id,status,total,paid,updated_at,duplicate}
   })
 })
 await app.register(async api=>{
