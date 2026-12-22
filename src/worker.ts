@@ -46,6 +46,7 @@ for(const signal of ['SIGINT','SIGTERM']) process.on(signal,stop)
 let cleaned=0
 while(running){
   try{
+    const scanStarted=Date.now()
     const capacity=wake.take()
     const {due,active}=await relayReady()
     const jobs=due||(capacity&&active)?await lease(capacity):[]
@@ -64,7 +65,13 @@ while(running){
     // Even a silent fleet receives regular database and heartbeat checks.
     if(!running)break
     if(jobs.length===64)await sleep(10)
-    else await wake.wait(active||due?100:4000)
+    else if(active||due){
+      // Cap hot-path scans at 20/s per relay. Accumulate signals during
+      // the first 50 ms without delaying the first wake of an idle worker.
+      const remaining=50-(Date.now()-scanStarted)
+      if(remaining>0)await sleep(remaining)
+      if(running)await wake.wait(Math.max(0,100-(Date.now()-scanStarted)))
+    }else await wake.wait(4000)
   }catch(e){console.error('Relay failed',e);await sleep(500)}
 }
 hints.disconnect()
